@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?app_version:%global app_version 1.0.3}
+%{!?app_version:%global app_version 1.0.4}
 %{!?_udevrulesdir:%global _udevrulesdir %{_prefix}/lib/udev/rules.d}
 
 Name:           attack-shark-x3
@@ -60,6 +60,11 @@ udevadm trigger --subsystem-match=hidraw --action=change 2>/dev/null || :
 %doc %{_datadir}/doc/attack-shark-x3/
 
 %changelog
+* Tue Dec 01 2026 Enthony <contact@example.com> - 1.0.4-1
+- Fix battery percentage reading stuck at 77% by decoding the discrete 10% level byte and draining status frames
+- Expose full Sleep Time (0.5-30.0 min) and Deep Sleep Time (1-60 min) controls in Power Management
+- Add custom keyboard keybind capture/picker and macro assignment to mouse buttons
+
 * Tue Nov 24 2026 Enthony <contact@example.com> - 1.0.3-1
 - Reopen stale HID handles across sleep/wake, USB resets and wired/wireless mode switches
 - Apply udev device ACLs immediately on install without requiring mouse reconnection
