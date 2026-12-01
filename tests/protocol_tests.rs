@@ -183,11 +183,116 @@ fn test_macro_upload_block_and_chunks() {
 
 #[test]
 fn test_battery_status_parsing() {
-    let report = [0x03, 0x10, 0x40, 0x01, 0x09];
-    let status = BatteryStatus::parse(&report).unwrap();
-    assert_eq!(status.raw_byte, 0x40);
-    assert_eq!(status.voltage, 4.0);
-    assert!(status.percentage >= 70 && status.percentage <= 85);
+    // Captured at 60% in issue #4 USBPcap: `03 10 40 01 06`
+    let status_60 = BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x01, 0x06]).unwrap();
+    assert_eq!(status_60.level, 6);
+    assert_eq!(status_60.percentage, 60);
+    assert!(!status_60.is_sleeping);
+
+    // 30% awake and 90% awake
+    let status_30 = BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x01, 0x03]).unwrap();
+    assert_eq!(status_30.percentage, 30);
+    assert!(!status_30.is_sleeping);
+
+    let status_90 = BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x01, 0x09]).unwrap();
+    assert_eq!(status_90.percentage, 90);
+
+    // 100% max level
+    let status_100 = BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x01, 0x0A]).unwrap();
+    assert_eq!(status_100.percentage, 100);
+
+    // Device sleep flag (`buf[3] == 0x00`)
+    let status_sleep = BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x00, 0x06]).unwrap();
+    assert_eq!(status_sleep.percentage, 60);
+    assert!(status_sleep.is_sleeping);
+
+    // Non-battery status frames (config ACKs, NACKs, out-of-range levels) must be ignored
+    assert_eq!(BatteryStatus::parse(&[0x03, 0x10, 0x50, 0x00, 0x04]), None);
+    assert_eq!(BatteryStatus::parse(&[0x03, 0x10, 0x50, 0x00, 0x05]), None);
+    assert_eq!(BatteryStatus::parse(&[0x03, 0x10, 0xFF, 0xFF, 0x00]), None);
+    assert_eq!(BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x01, 0x00]), None);
+    assert_eq!(BatteryStatus::parse(&[0x03, 0x10, 0x40, 0x01, 0x0B]), None);
+}
+
+#[test]
+fn test_power_report_matches_usbpcap_sleep_bounds() {
+    // Verified against Windows USBPcap capture attached to issue #4
+    let r_min = build_power_report(&PowerConfig {
+        sleep_minutes: 0.5,
+        deep_sleep_minutes: 10,
+        key_debounce_ms: 8,
+    })
+    .unwrap();
+    assert_eq!(&r_min[..13], &[0x05, 0x0F, 0x01, 0x00, 0x03, 0xA8, 0x00, 0x00, 0xFF, 0x01, 0x04, 0x01, 0xAF]);
+
+    let r_sleep_max = build_power_report(&PowerConfig {
+        sleep_minutes: 30.0,
+        deep_sleep_minutes: 10,
+        key_debounce_ms: 8,
+    })
+    .unwrap();
+    assert_eq!(&r_sleep_max[..13], &[0x05, 0x0F, 0x01, 0x00, 0x03, 0xA8, 0x00, 0x00, 0xFF, 0x3C, 0x04, 0x01, 0xEA]);
+
+    let r_deep_max = build_power_report(&PowerConfig {
+        sleep_minutes: 0.5,
+        deep_sleep_minutes: 60,
+        key_debounce_ms: 8,
+    })
+    .unwrap();
+    assert_eq!(&r_deep_max[..13], &[0x05, 0x0F, 0x01, 0x00, 0x33, 0xC8, 0x00, 0x00, 0xFF, 0x01, 0x04, 0x01, 0xFF]);
+
+    let r_debounce_4 = build_power_report(&PowerConfig {
+        sleep_minutes: 0.5,
+        deep_sleep_minutes: 10,
+        key_debounce_ms: 4,
+    })
+    .unwrap();
+    assert_eq!(&r_debounce_4[..13], &[0x05, 0x0F, 0x01, 0x00, 0x03, 0xA8, 0x00, 0x00, 0xFF, 0x01, 0x02, 0x01, 0xAD]);
+}
+
+#[test]
+fn test_side_buttons_keybind_and_macro_encoding() {
+    use attack_shark_x3::protocol::buttons::button_hardware_macro_block;
+
+    // Issue #5: rebinding side buttons to `9` (0x26) and `F3` (0x3C)
+    let mut config = ButtonConfig::default();
+    config.button4_forward = ButtonAction::KeyboardShortcut {
+        modifiers: 0x00,
+        key: 0x26, // '9'
+    };
+    config.button5_backward = ButtonAction::KeyboardShortcut {
+        modifiers: 0x00,
+        key: 0x3C, // 'F3'
+    };
+
+    assert_eq!(config.button4_forward.label(), "9");
+    assert_eq!(config.button5_backward.label(), "F3");
+
+    let report = build_buttons_report(&config).unwrap();
+    // Button 4 = slot 6 -> offset 3 + 6*3 = 21
+    assert_eq!(&report[21..24], &[0x11, 0x00, 0x26]);
+    // Button 5 = slot 7 -> offset 3 + 7*3 = 24
+    assert_eq!(&report[24..27], &[0x11, 0x00, 0x3C]);
+    assert!(verify_checksum(&report, CHECK_OFFSET_BUTTONS));
+
+    // Macro assignment maps physical button 4 -> hardware block 7, button 5 -> hardware block 8
+    let b4_slot = button_hardware_macro_block(4).unwrap();
+    assert_eq!(b4_slot, 7);
+    assert_eq!(button_hardware_macro_block(5), Some(8));
+
+    config.button4_forward = ButtonAction::Macro { slot: b4_slot };
+    let macro_report = build_buttons_report(&config).unwrap();
+    assert_eq!(&macro_report[21..24], &[0x12, 0x00, 0x07]);
+    assert!(verify_checksum(&macro_report, CHECK_OFFSET_BUTTONS));
+
+    let mut m = DeviceMacro::default();
+    m.slot = 2;
+    m.events.push(MacroEvent::press(0x26));
+    m.events.push(MacroEvent::release(0x26));
+    let (c0, c1, c2) = m.build_chunks_for_block(b4_slot).unwrap();
+    assert_eq!(c0[2], 7);
+    assert_eq!(c1[2], 7);
+    assert_eq!(c2[2], 7);
 }
 
 #[test]

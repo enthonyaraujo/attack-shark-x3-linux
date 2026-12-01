@@ -68,12 +68,21 @@ impl AttackSharkApp {
     fn sync_tray_state(&self) {
         if let Some(ref tray) = self.tray {
             let status = self.device.connection_type.label().to_string();
-            let battery = self
-                .device
-                .battery_status
-                .as_ref()
-                .map(|b| format!("{}%", b.percentage))
-                .unwrap_or_default();
+            let battery = if self.device.connection_type == ConnectionType::WiredUsb {
+                "Charging...".to_string()
+            } else {
+                self.device
+                    .battery_status
+                    .as_ref()
+                    .map(|b| {
+                        if b.is_sleeping {
+                            format!("{}% (Sleep)", b.percentage)
+                        } else {
+                            format!("{}%", b.percentage)
+                        }
+                    })
+                    .unwrap_or_default()
+            };
             let visible = self.window.visible;
             let _ = tray.handle.update(|tray| {
                 tray.status_text = status;
@@ -262,12 +271,14 @@ impl eframe::App for AttackSharkApp {
                                     ui,
                                     &mut profile.buttons,
                                     &mut self.mouse_view.selected_button,
+                                    &mut trigger_apply,
                                 );
 
                                 ui.add_space(8.0);
                                 self.profiles_panel.show(
                                     ui,
                                     &mut self.config.profiles,
+                                    self.device.connection_type,
                                     self.device.battery_status,
                                     &mut profile_switched,
                                 );
@@ -279,7 +290,12 @@ impl eframe::App for AttackSharkApp {
                             ui.vertical(|ui| {
                                 let center_w = (total_w - (panel_w * 2.0) - (col_gap * 2.0) - (margin_x * 2.0)).clamp(300.0, 480.0);
                                 ui.set_width(center_w);
-                                self.mouse_view.show(ui, self.device.connection_type);
+                                let is_sleeping = self
+                                    .device
+                                    .battery_status
+                                    .is_some_and(|b| b.is_sleeping);
+                                self.mouse_view
+                                    .show(ui, self.device.connection_type, is_sleeping);
                             });
 
                             ui.add_space(col_gap);
@@ -311,6 +327,14 @@ impl eframe::App for AttackSharkApp {
                     });
             });
 
+        // Button Keybind / Macro Assignment Modals
+        {
+            let macros = &self.config.macros;
+            let profile = self.config.profiles.active_profile_mut();
+            self.buttons_panel
+                .show_modals(ctx, &mut profile.buttons, macros, &mut trigger_apply);
+        }
+
         // Macro Manager Dialog Modal
         if self.buttons_panel.open_macro_dialog {
             self.macro_dialog.show(
@@ -319,6 +343,16 @@ impl eframe::App for AttackSharkApp {
                 &mut self.config.macros,
                 &mut self.device,
             );
+        }
+
+        if let Some((macro_idx, hw_block_id)) = self.buttons_panel.pending_macro_upload.take() {
+            if let Some(macro_item) = self.config.macros.get(macro_idx) {
+                let dev_macro = macro_item.to_device_macro();
+                if let Err(e) = self.device.upload_macro_to_button(&dev_macro, hw_block_id) {
+                    error!("Failed to upload assigned macro: {}", e);
+                    self.set_status(format!("Macro upload error: {}", e));
+                }
+            }
         }
 
         if profile_switched {

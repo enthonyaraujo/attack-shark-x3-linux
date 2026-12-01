@@ -1,6 +1,7 @@
 //! Left column: Profile management and Power / Battery display panel matching original Windows driver.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Rounding, Stroke, Vec2};
+use crate::device::ConnectionType;
 use crate::gui::theme::*;
 use crate::profiles::ProfileManager;
 use crate::protocol::BatteryStatus;
@@ -26,6 +27,7 @@ impl ProfilesPanel {
         &mut self,
         ui: &mut egui::Ui,
         profiles: &mut ProfileManager,
+        connection: ConnectionType,
         battery: Option<BatteryStatus>,
         on_profile_changed: &mut bool,
     ) {
@@ -182,7 +184,13 @@ impl ProfilesPanel {
                 .rounding(4.0)
                 .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
                 .show(ui, |ui| {
-                    let pct = battery.map(|b| b.percentage).unwrap_or(50); // Default to 50% as in screenshot
+                    let (fill_pct, label_text) = if connection == ConnectionType::WiredUsb {
+                        (100u8, "Charging...".to_string())
+                    } else if let Some(bat) = battery {
+                        (bat.percentage, format!("{}%", bat.percentage))
+                    } else {
+                        (0u8, "--".to_string())
+                    };
 
                     ui.vertical_centered(|ui| {
                         // Render Horizontal Battery
@@ -211,49 +219,51 @@ impl ProfilesPanel {
                         let inner_margin = 3.0;
                         let max_fill_w = (shell_w - inner_margin * 2.0).max(1.0);
                         let fill_h = shell_h - inner_margin * 2.0;
-                        let fill_w = (max_fill_w * (pct as f32 / 100.0)).clamp(0.0, max_fill_w);
+                        let fill_w = (max_fill_w * (fill_pct as f32 / 100.0)).clamp(0.0, max_fill_w);
 
                         // Paint gradient slices
-                        let slice_count = 16;
-                        let slice_w = fill_w / slice_count as f32;
-                        for s in 0..slice_count {
-                            let frac = (s as f32) / (slice_count as f32);
-                            // Gradient: Red -> Orange -> Yellow -> Green
-                            let color = if frac < 0.4 {
-                                Color32::from_rgb(
-                                    230,
-                                    (frac / 0.4 * 120.0) as u8,
-                                    0,
-                                )
-                            } else if frac < 0.75 {
-                                Color32::from_rgb(
-                                    230,
-                                    (120.0 + (frac - 0.4) / 0.35 * 100.0) as u8,
-                                    0,
-                                )
-                            } else {
-                                Color32::from_rgb(
-                                    (230.0 - (frac - 0.75) / 0.25 * 150.0) as u8,
-                                    220,
-                                    (frac * 40.0) as u8,
-                                )
-                            };
+                        if fill_w > 0.0 {
+                            let slice_count = 16;
+                            let slice_w = fill_w / slice_count as f32;
+                            for s in 0..slice_count {
+                                let frac = (s as f32) / (slice_count as f32);
+                                // Gradient: Red -> Orange -> Yellow -> Green
+                                let color = if frac < 0.4 {
+                                    Color32::from_rgb(
+                                        230,
+                                        (frac / 0.4 * 120.0) as u8,
+                                        0,
+                                    )
+                                } else if frac < 0.75 {
+                                    Color32::from_rgb(
+                                        230,
+                                        (120.0 + (frac - 0.4) / 0.35 * 100.0) as u8,
+                                        0,
+                                    )
+                                } else {
+                                    Color32::from_rgb(
+                                        (230.0 - (frac - 0.75) / 0.25 * 150.0) as u8,
+                                        220,
+                                        (frac * 40.0) as u8,
+                                    )
+                                };
 
-                            let slice_rect = Rect::from_min_size(
-                                Pos2::new(
-                                    body_rect.min.x + inner_margin + (s as f32 * slice_w),
-                                    body_rect.min.y + inner_margin,
-                                ),
-                                Vec2::new(slice_w.ceil().min(fill_w - s as f32 * slice_w), fill_h),
-                            );
-                            painter.rect_filled(slice_rect, Rounding::ZERO, color);
+                                let slice_rect = Rect::from_min_size(
+                                    Pos2::new(
+                                        body_rect.min.x + inner_margin + (s as f32 * slice_w),
+                                        body_rect.min.y + inner_margin,
+                                    ),
+                                    Vec2::new(slice_w.ceil().min(fill_w - s as f32 * slice_w), fill_h),
+                                );
+                                painter.rect_filled(slice_rect, Rounding::ZERO, color);
+                            }
                         }
 
                         ui.add_space(6.0);
 
-                        // Battery Percentage Text
+                        // Battery Percentage / Charging Text
                         ui.label(
-                            egui::RichText::new(format!("{}%", pct))
+                            egui::RichText::new(label_text)
                                 .size(14.0)
                                 .strong()
                                 .color(COLOR_TEXT_PRIMARY),

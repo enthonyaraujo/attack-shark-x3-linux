@@ -33,7 +33,7 @@ impl MouseView {
         self.mouse_texture.as_ref()
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, conn: ConnectionType) {
+    pub fn show(&mut self, ui: &mut egui::Ui, conn: ConnectionType, is_sleeping: bool) {
         let texture_opt = self.ensure_texture(ui.ctx()).cloned();
 
         ui.vertical_centered(|ui| {
@@ -90,6 +90,7 @@ impl MouseView {
 
             // "Device Sleep!" Overlay across the mouse
             let overlay_text = match conn {
+                ConnectionType::Wireless24G if is_sleeping => "Device Sleep!",
                 ConnectionType::Wireless24G => "Device Connected",
                 ConnectionType::WiredUsb => "Wired Mode",
                 ConnectionType::PermissionDenied => "Access Denied",

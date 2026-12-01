@@ -61,13 +61,18 @@ The full wireless apply takes about 2.5 seconds. This delay affects configuratio
 writes, not the frequency of mouse input events. Macro-upload pacing is separate.
 
 ## 4. Hardware Macro Storage (Report `0x09`)
-- 128-byte block divided into 3 chunks:
-  - Chunk 0 (64 bytes): header `[0x09, 0x40, 0x08, 0x00]` + bytes 0..60
-  - Chunk 1 (64 bytes): header `[0x09, 0x40, 0x08, 0x01]` + bytes 60..120
-  - Chunk 2 (12 bytes): header `[0x09, 0x0C, 0x08, 0x02]` + bytes 120..128
-- Slot 2 must be used for hardware playback (slot 0 is ignored by firmware).
+- 128-byte block divided into 3 chunks (`<block_id>` is the 1-based button table index: Left=`0x01`, Right=`0x02`, Middle=`0x03`, Forward=`0x07`, Backward=`0x08`):
+  - Chunk 0 (64 bytes): header `[0x09, 0x40, <block_id>, 0x00]` + bytes 0..60
+  - Chunk 1 (64 bytes): header `[0x09, 0x40, <block_id>, 0x01]` + bytes 60..120
+  - Chunk 2 (12 bytes): header `[0x09, 0x0C, <block_id>, 0x02]` + bytes 120..128
+- Slot 2 (`block[0] = 0x02`) is used for hardware playback (slot 0 is ignored by firmware).
 
-## 5. Battery Reporting (Report `0x03`)
-- Received on Usage Page `0x000A` as a 5-byte unsolicited input report:
-  `03 10 [voltage_raw] 01 09`
-- `voltage_raw / 16.0` gives the cell voltage (e.g. `0x40 / 16 = 4.00 V`), converted via a lithium discharge curve.
+## 5. Battery & Status Reporting (Report `0x03`)
+- Received on Usage Page `0x000A` (endpoint `0x83`) as 5-byte unsolicited input reports:
+  - **Battery / Sleep status** (sent every ~2 s over 2.4 GHz): `03 10 40 <awake> <level>`
+    - `buf[1..=2]` (`0x10 0x40`, LE `0x4010`): battery/sleep status event opcode (constant `0x40`, not a voltage reading).
+    - `buf[3]`: `0x00` = device asleep, non-zero (`0x01`) = awake.
+    - `buf[4]`: discrete charge level `1..=10` representing `10%..=100%` in 10% steps (`level * 10`, e.g. `0x06` = 60%).
+  - **Config write ACK**: `03 10 50 00 <report_id>` (`0x5010` LE).
+  - **Config write NACK / error**: `03 10 ff ff 00`.
+- Over wired USB (`PID 0xFA61`), the mouse does not emit `03 10 40 ...` battery reports; the official software displays `"Charging..."`.

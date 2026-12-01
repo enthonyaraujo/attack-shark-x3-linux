@@ -1,59 +1,50 @@
-//! Battery status decoding and voltage discharge curve approximation.
+//! Battery and wireless sleep status decoding (Input Report `0x03`).
+//!
+//! Verified against both USBPcap captures and the official `X3.exe` / `hiddriver_1.dll`:
+//! `03 10 40 <awake_flag> <level>`
+//! - `buf[0] = 0x03`: status input report ID
+//! - `buf[1] = 0x10`, `buf[2] = 0x40`: battery/sleep status opcode (`0x4010` LE;
+//!   `0x50` is a config ACK and `0xFF` is a NACK/error)
+//! - `buf[3]`: `0x00` when the mouse is asleep, non-zero (`0x01`) when awake
+//! - `buf[4]`: discrete charge level `1..=10`, representing `10%..=100%` in 10% steps
 
 use crate::protocol::constants::*;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryStatus {
-    pub raw_byte: u8,
-    pub voltage: f32,
+    /// Discrete charge level reported by firmware (`1..=10`).
+    pub level: u8,
+    /// Battery percentage in 10% steps (`10..=100`).
     pub percentage: u8,
-    pub is_charging: bool,
+    /// True when the wireless mouse reports sleep state (`buf[3] == 0x00`).
+    pub is_sleeping: bool,
 }
 
 impl BatteryStatus {
-    /// Parse the 5-byte input report: `03 10 [voltage] 01 09`
+    /// Parse a 5-byte status input report: `03 10 40 <awake> <level>`.
+    ///
+    /// Ignores non-battery status frames such as configuration ACKs (`03 10 50 00 <id>`)
+    /// and out-of-range levels (`0` or `> 10`), matching the official Windows driver.
     pub fn parse(buf: &[u8]) -> Option<Self> {
         if buf.len() < 5 {
             return None;
         }
-        if buf[0] != STATUS_REPORT_ID || buf[1] != STATUS_KIND_BATTERY {
+        if buf[0] != STATUS_REPORT_ID
+            || buf[1] != STATUS_KIND_BATTERY
+            || buf[2] != STATUS_SUBKIND_BATTERY
+        {
             return None;
         }
-        let raw_byte = buf[2];
-        let flags = buf[3];
-        let is_charging = flags & 0x02 != 0; // or charging flag
 
-        let voltage = (raw_byte as f32) / 16.0;
-        let percentage = voltage_to_percentage(voltage);
+        let level = buf[4];
+        if !(1..=10).contains(&level) {
+            return None;
+        }
 
         Some(Self {
-            raw_byte,
-            voltage,
-            percentage,
-            is_charging,
+            level,
+            percentage: level * 10,
+            is_sleeping: buf[3] == 0x00,
         })
-    }
-}
-
-/// Convert battery voltage (lithium cell ~3.4V to ~4.2V) to percentage 0..100%
-pub fn voltage_to_percentage(voltage: f32) -> u8 {
-    if voltage >= 4.18 {
-        100
-    } else if voltage >= 4.08 {
-        90 + ((voltage - 4.08) / 0.10 * 10.0) as u8
-    } else if voltage >= 3.98 {
-        75 + ((voltage - 3.98) / 0.10 * 15.0) as u8
-    } else if voltage >= 3.88 {
-        60 + ((voltage - 3.88) / 0.10 * 15.0) as u8
-    } else if voltage >= 3.78 {
-        40 + ((voltage - 3.78) / 0.10 * 20.0) as u8
-    } else if voltage >= 3.68 {
-        20 + ((voltage - 3.68) / 0.10 * 20.0) as u8
-    } else if voltage >= 3.55 {
-        5 + ((voltage - 3.55) / 0.13 * 15.0) as u8
-    } else if voltage >= 3.40 {
-        ((voltage - 3.40) / 0.15 * 5.0) as u8
-    } else {
-        0
     }
 }

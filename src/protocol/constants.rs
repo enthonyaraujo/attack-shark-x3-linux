@@ -12,6 +12,10 @@ pub const CONFIG_USAGE: u16 = 0x0000;
 pub const STATUS_USAGE_PAGE: u16 = 0x000A;
 pub const STATUS_REPORT_ID: u8 = 0x03;
 pub const STATUS_KIND_BATTERY: u8 = 0x10;
+/// Sub-opcode byte `buf[2]` for periodic wireless battery/sleep status (`03 10 40 <awake> <level>`).
+pub const STATUS_SUBKIND_BATTERY: u8 = 0x40;
+/// Sub-opcode byte `buf[2]` for configuration write ACK (`03 10 50 00 <report_id>`).
+pub const STATUS_SUBKIND_ACK: u8 = 0x50;
 
 /// Report IDs
 pub const REPORT_SENSOR: u8 = 0x04;

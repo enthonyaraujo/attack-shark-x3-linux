@@ -7,6 +7,7 @@ use crate::macros::{MacroEvent, MacroItem};
 
 pub struct MacroDialog {
     pub selected_macro_idx: usize,
+    pub new_key_usage: u8,
     pub status_msg: Option<String>,
 }
 
@@ -14,6 +15,7 @@ impl Default for MacroDialog {
     fn default() -> Self {
         Self {
             selected_macro_idx: 0,
+            new_key_usage: 0x06, // 'C'
             status_msg: None,
         }
     }
@@ -112,9 +114,21 @@ impl MacroDialog {
 
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if ui.button("+ Add Keystroke (C)").clicked() {
-                                    current.events.push(MacroEvent::press(0x06));
-                                    current.events.push(MacroEvent::release(0x06));
+                                egui::ComboBox::from_id_salt("macro_add_key_combo")
+                                    .selected_text(crate::protocol::buttons::hid_key_name(
+                                        self.new_key_usage,
+                                    ))
+                                    .width(96.0)
+                                    .show_ui(ui, |ui| {
+                                        for &(code, name) in
+                                            crate::protocol::buttons::SUPPORTED_HID_KEYS
+                                        {
+                                            ui.selectable_value(&mut self.new_key_usage, code, name);
+                                        }
+                                    });
+                                if ui.button("+ Add Keystroke").clicked() {
+                                    current.events.push(MacroEvent::press(self.new_key_usage));
+                                    current.events.push(MacroEvent::release(self.new_key_usage));
                                 }
                                 if ui.button("Clear All").clicked() {
                                     current.events.clear();

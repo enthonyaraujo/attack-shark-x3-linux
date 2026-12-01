@@ -75,18 +75,27 @@ impl DeviceMacro {
         Ok(block)
     }
 
-    /// Split the 128-byte block into 3 chunks of Report 0x09:
+    /// Split the 128-byte block into 3 chunks of Report 0x09 using the default block ID (`0x08`).
     /// Chunk 0: 64 bytes (header 4 + payload 60)
     /// Chunk 1: 64 bytes (header 4 + payload 60)
     /// Chunk 2: 12 bytes (header 4 + payload 8)
     pub fn build_chunks(&self) -> Result<([u8; 64], [u8; 64], [u8; 12])> {
+        self.build_chunks_for_block(MACRO_BLOCK_ID)
+    }
+
+    /// Split the 128-byte block into 3 chunks of Report 0x09 targeting a specific
+    /// 1-based button macro slot (`block_id`: Left=1, Right=2, Middle=3, Forward=7, Backward=8).
+    pub fn build_chunks_for_block(&self, block_id: u8) -> Result<([u8; 64], [u8; 64], [u8; 12])> {
+        if block_id == 0 {
+            bail!("Macro target button block ID must be >= 1");
+        }
         let block = self.build_block()?;
 
         // Chunk 0: 60 bytes of block (0..60)
         let mut chunk0 = [0u8; 64];
         chunk0[0] = REPORT_MACRO;
         chunk0[1] = 0x40; // 64 bytes
-        chunk0[2] = MACRO_BLOCK_ID; // 0x08
+        chunk0[2] = block_id;
         chunk0[3] = 0x00; // chunk index 0
         chunk0[4..64].copy_from_slice(&block[0..60]);
 
@@ -94,7 +103,7 @@ impl DeviceMacro {
         let mut chunk1 = [0u8; 64];
         chunk1[0] = REPORT_MACRO;
         chunk1[1] = 0x40; // 64 bytes
-        chunk1[2] = MACRO_BLOCK_ID;
+        chunk1[2] = block_id;
         chunk1[3] = 0x01; // chunk index 1
         chunk1[4..64].copy_from_slice(&block[60..120]);
 
@@ -102,7 +111,7 @@ impl DeviceMacro {
         let mut chunk2 = [0u8; 12];
         chunk2[0] = REPORT_MACRO;
         chunk2[1] = 0x0C; // 12 bytes
-        chunk2[2] = MACRO_BLOCK_ID;
+        chunk2[2] = block_id;
         chunk2[3] = 0x02; // chunk index 2
         chunk2[4..12].copy_from_slice(&block[120..128]);
 

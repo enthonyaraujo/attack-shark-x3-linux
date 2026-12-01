@@ -283,12 +283,16 @@ impl DeviceManager {
 
         let Some(target) = select_target(&devices) else {
             self.reset_handles();
+            self.battery_status = None;
             self.last_error = None;
             self.connection_type = ConnectionType::Disconnected;
             return self.connection_type;
         };
 
         // Drop cached handles whenever the active transport PID or devnode path changes.
+        if self.active_pid != Some(target.pid) {
+            self.battery_status = None;
+        }
         if self.active_pid != Some(target.pid) || self.config_path != target.config_path {
             self.config_device = None;
             self.config_path = None;
@@ -346,15 +350,21 @@ impl DeviceManager {
         self.connection_type
     }
 
-    /// Read battery input report if available
+    /// Drain queued status input reports and keep the latest valid battery reading.
     pub fn poll_battery(&mut self) -> Option<BatteryStatus> {
+        if self.connection_type == ConnectionType::WiredUsb {
+            self.battery_status = None;
+            return None;
+        }
+
+        const MAX_DRAIN_READS: usize = 32;
         let mut buf = [0u8; 16];
         let first_read = {
             let dev = self.status_device.as_ref().or(self.config_device.as_ref())?;
             dev.read_timeout(&mut buf, 10)
         };
 
-        let bytes_read = match first_read {
+        let mut bytes_read = match first_read {
             Ok(n) => n,
             Err(e) => {
                 debug!("HID status handle disconnected ({}), refreshing connection", e);
@@ -365,10 +375,23 @@ impl DeviceManager {
             }
         };
 
-        if bytes_read >= 5 {
-            if let Some(status) = BatteryStatus::parse(&buf[..bytes_read]) {
-                self.battery_status = Some(status);
-                return Some(status);
+        let mut reads_done = 0usize;
+        while bytes_read > 0 {
+            if bytes_read >= 5 {
+                if let Some(status) = BatteryStatus::parse(&buf[..bytes_read]) {
+                    self.battery_status = Some(status);
+                }
+            }
+            reads_done += 1;
+            if reads_done >= MAX_DRAIN_READS {
+                break;
+            }
+            let Some(dev) = self.status_device.as_ref().or(self.config_device.as_ref()) else {
+                break;
+            };
+            match dev.read_timeout(&mut buf, 0) {
+                Ok(n) => bytes_read = n,
+                Err(_) => break,
             }
         }
         self.battery_status
@@ -427,9 +450,14 @@ impl DeviceManager {
         }
     }
 
-    /// Upload a macro to mouse hardware storage
+    /// Upload a macro to mouse hardware storage (default button block `0x08`).
     pub fn upload_macro(&mut self, dev_macro: &DeviceMacro) -> Result<()> {
-        let (c0, c1, c2) = dev_macro.build_chunks()?;
+        self.upload_macro_to_button(dev_macro, MACRO_BLOCK_ID)
+    }
+
+    /// Upload a macro to a specific 1-based button hardware slot (`block_id`).
+    pub fn upload_macro_to_button(&mut self, dev_macro: &DeviceMacro, button_block_id: u8) -> Result<()> {
+        let (c0, c1, c2) = dev_macro.build_chunks_for_block(button_block_id)?;
 
         let was_open = self.config_device.is_some();
         let prev_path = self.config_path.clone();
@@ -439,6 +467,11 @@ impl DeviceManager {
         if self.config_device.is_none() {
             return Err(self.missing_config_error());
         }
+
+        let chunk_delay = match self.connection_type {
+            ConnectionType::Wireless24G => Duration::from_millis(500),
+            _ => Duration::from_millis(15),
+        };
 
         let c0_res = self
             .config_device
@@ -467,7 +500,7 @@ impl DeviceManager {
                 return Err(err);
             }
         }
-        self.backend.wait(Duration::from_millis(15));
+        self.backend.wait(chunk_delay);
 
         if let Err(err) = self
             .config_device
@@ -479,7 +512,7 @@ impl DeviceManager {
             self.reset_handles();
             return Err(err);
         }
-        self.backend.wait(Duration::from_millis(15));
+        self.backend.wait(chunk_delay);
 
         if let Err(err) = self
             .config_device
@@ -491,9 +524,12 @@ impl DeviceManager {
             self.reset_handles();
             return Err(err);
         }
-        self.backend.wait(Duration::from_millis(15));
+        self.backend.wait(chunk_delay);
 
-        info!("Macro '{}' successfully uploaded to slot {}", dev_macro.name, dev_macro.slot);
+        info!(
+            "Macro '{}' successfully uploaded to button block {} (mode/slot {})",
+            dev_macro.name, button_block_id, dev_macro.slot
+        );
         Ok(())
     }
 }
@@ -833,5 +869,93 @@ mod tests {
 
         mgr.upload_macro(&dev_macro).unwrap();
         assert_eq!(new_handle.writes.borrow().len(), 3);
+    }
+
+    #[test]
+    fn poll_battery_drains_acks_and_stale_frames_to_keep_latest_level() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let status_handle = MockHandleState::new("status");
+        let cfg_handle = MockHandleState::new("cfg");
+
+        // Simulate buffered frames: an old 80% packet, config ACK (0x50), NACK (0xFF), then latest 30% packet.
+        {
+            let mut reads = status_handle.reads.borrow_mut();
+            reads.push(Ok(vec![0x03, 0x10, 0x40, 0x01, 0x08]));
+            reads.push(Ok(vec![0x03, 0x10, 0x50, 0x00, 0x04]));
+            reads.push(Ok(vec![0x03, 0x10, 0xFF, 0xFF, 0x00]));
+            reads.push(Ok(vec![0x03, 0x10, 0x40, 0x01, 0x03]));
+            // Trailing ACK after latest battery reading must not overwrite 30%.
+            reads.push(Ok(vec![0x03, 0x10, 0x50, 0x00, 0x05]));
+        }
+
+        {
+            let mut s = state.borrow_mut();
+            s.devices = vec![
+                dev_entry(PRODUCT_ID_24G, 2, STATUS_USAGE_PAGE, "/dev/hidraw2-status"),
+                dev_entry(PRODUCT_ID_24G, 2, CONFIG_USAGE_PAGE, "/dev/hidraw2-cfg"),
+            ];
+            s.open_results.insert(
+                CString::new("/dev/hidraw2-status").unwrap(),
+                vec![Ok(status_handle.clone())],
+            );
+            s.open_results.insert(
+                CString::new("/dev/hidraw2-cfg").unwrap(),
+                vec![Ok(cfg_handle.clone())],
+            );
+        }
+
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state)));
+        assert_eq!(mgr.refresh_connection(), ConnectionType::Wireless24G);
+
+        let battery = mgr.poll_battery().expect("expected valid battery status");
+        assert_eq!(battery.level, 3);
+        assert_eq!(battery.percentage, 30);
+        assert!(!battery.is_sleeping);
+        assert!(status_handle.reads.borrow().is_empty(), "all buffered status reports should be drained");
+    }
+
+    #[test]
+    fn switching_to_wired_usb_clears_stale_wireless_battery_status() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let status_handle = MockHandleState::new("status");
+        status_handle
+            .reads
+            .borrow_mut()
+            .push(Ok(vec![0x03, 0x10, 0x40, 0x01, 0x06]));
+        let wireless_cfg = MockHandleState::new("wireless-cfg");
+        let wired_cfg = MockHandleState::new("wired-cfg");
+
+        {
+            let mut s = state.borrow_mut();
+            s.devices = vec![
+                dev_entry(PRODUCT_ID_24G, 2, STATUS_USAGE_PAGE, "/dev/hidraw2-status"),
+                dev_entry(PRODUCT_ID_24G, 2, CONFIG_USAGE_PAGE, "/dev/hidraw2-cfg"),
+            ];
+            s.open_results.insert(
+                CString::new("/dev/hidraw2-status").unwrap(),
+                vec![Ok(status_handle.clone())],
+            );
+            s.open_results.insert(
+                CString::new("/dev/hidraw2-cfg").unwrap(),
+                vec![Ok(wireless_cfg.clone())],
+            );
+            s.open_results.insert(
+                CString::new("/dev/hidraw6-cfg").unwrap(),
+                vec![Ok(wired_cfg.clone())],
+            );
+        }
+
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state.clone())));
+        assert_eq!(mgr.refresh_connection(), ConnectionType::Wireless24G);
+        assert_eq!(mgr.poll_battery().unwrap().percentage, 60);
+
+        // Plug in USB cable -> wired mode clears wireless battery level
+        state
+            .borrow_mut()
+            .devices
+            .push(dev_entry(PRODUCT_ID_WIRED, 2, CONFIG_USAGE_PAGE, "/dev/hidraw6-cfg"));
+        assert_eq!(mgr.refresh_connection(), ConnectionType::WiredUsb);
+        assert_eq!(mgr.battery_status, None);
+        assert_eq!(mgr.poll_battery(), None);
     }
 }

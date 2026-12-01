@@ -108,23 +108,46 @@ impl PerfPanel {
                 .rounding(4.0)
                 .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Sleep:").size(11.5));
-                        for &mins in &[1.0_f32, 3.0, 5.0, 10.0] {
-                            let is_sel = (power.sleep_minutes - mins).abs() < 0.1;
-                            let btn = ui.add_sized(
-                                Vec2::new(46.0, 20.0),
-                                egui::Button::new(
-                                    egui::RichText::new(format!("{:.0}m", mins))
-                                        .size(10.5)
-                                        .color(if is_sel { Color32::WHITE } else { COLOR_TEXT_SECONDARY }),
-                                )
-                                .fill(if is_sel { COLOR_ACCENT_RED } else { COLOR_CARD_BG }),
-                            );
-                            if btn.clicked() {
-                                power.sleep_minutes = mins;
-                                *pending_apply = true;
-                            }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+
+                        // Sleep Time: 0.5 ..= 30.0 min (0.5 min step, wire raw 1..=60)
+                        let mut sleep_min = power.sleep_minutes.clamp(0.5, 30.0);
+                        ui.label(
+                            egui::RichText::new(format!("Sleep Time: {:.1} min", sleep_min))
+                                .color(COLOR_TEXT_PRIMARY)
+                                .size(11.5),
+                        );
+                        let sleep_resp = ui.add(
+                            egui::Slider::new(&mut sleep_min, 0.5..=30.0)
+                                .step_by(0.5)
+                                .fixed_decimals(1)
+                                .suffix(" min"),
+                        );
+                        if sleep_resp.changed() {
+                            power.sleep_minutes = (sleep_min * 2.0).round() / 2.0;
+                        }
+                        if slider_committed(&sleep_resp) {
+                            *pending_apply = true;
+                        }
+
+                        ui.add_space(2.0);
+
+                        // Deep Sleep Time: 1 ..= 60 min (1 min step)
+                        let mut deep_sleep_min = power.deep_sleep_minutes.clamp(1, 60);
+                        ui.label(
+                            egui::RichText::new(format!("Deep Sleep Time: {} min", deep_sleep_min))
+                                .color(COLOR_TEXT_PRIMARY)
+                                .size(11.5),
+                        );
+                        let deep_resp = ui.add(
+                            egui::Slider::new(&mut deep_sleep_min, 1..=60).suffix(" min"),
+                        );
+                        if deep_resp.changed() {
+                            power.deep_sleep_minutes = deep_sleep_min;
+                        }
+                        if slider_committed(&deep_resp) {
+                            *pending_apply = true;
                         }
                     });
                 });
@@ -163,12 +186,16 @@ impl PerfPanel {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Debounce:").size(11.5));
-                        let mut val = power.key_debounce_ms as f64;
-                        if ui
-                            .add(egui::Slider::new(&mut val, 2.0..=50.0).step_by(2.0).suffix(" ms"))
-                            .changed()
-                        {
-                            power.key_debounce_ms = val as u8;
+                        let mut val = power.key_debounce_ms.clamp(2, 50) as f64;
+                        let resp = ui.add(
+                            egui::Slider::new(&mut val, 2.0..=50.0)
+                                .step_by(2.0)
+                                .suffix(" ms"),
+                        );
+                        if resp.changed() {
+                            power.key_debounce_ms = ((val / 2.0).round() as u8 * 2).clamp(2, 50);
+                        }
+                        if slider_committed(&resp) {
                             *pending_apply = true;
                         }
                     });
@@ -220,4 +247,10 @@ impl PerfPanel {
                 });
         }
     }
+}
+
+/// Apply slider edits only after dragging ends (or immediately on non-drag edits such as
+/// clicking the track, keyboard stepping, or typing a number), avoiding repeated 2.4G bursts.
+fn slider_committed(resp: &egui::Response) -> bool {
+    resp.drag_stopped() || (resp.changed() && !resp.dragged())
 }
