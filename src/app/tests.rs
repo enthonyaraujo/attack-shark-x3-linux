@@ -1,0 +1,352 @@
+use super::*;
+use crate::device::manager::tests::{connected_mouse, MockHandleState};
+use crate::protocol::{PollingRate, PRODUCT_ID_24G};
+use std::rc::Rc;
+
+fn app_with_mouse(pid: u16) -> (AttackSharkApp, Rc<MockHandleState>) {
+    let (device, handle) = connected_mouse(pid);
+    let app = AttackSharkApp::from_parts(AppConfig::default(), device, None, channel().1);
+    (app, handle)
+}
+
+#[test]
+fn failed_read_then_polling_edit_never_sends_a_default_profile() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    app.receiver_sync.observe(app.device.wireless_path(), false);
+    app.receiver_sync.use_local();
+    app.receiver_sync.failed = true;
+    app.perf_panel.expanded_polling = true;
+    click(&mut app, &egui::Context::default(), "500Hz");
+    assert_eq!(
+        app.config.profiles.active_profile().polling_rate,
+        PollingRate::Hz500
+    );
+    let ids = handle
+        .writes
+        .borrow()
+        .iter()
+        .map(|b| b[0])
+        .collect::<Vec<_>>();
+    assert!(ids.is_empty(), "Unexpected HID writes: {ids:02X?}");
+    assert!(app.receiver_sync.failed, "Read mouse must remain available");
+}
+
+fn key_pressed(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn renaming_a_profile_is_local_and_preserves_the_dpi_draft() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    edit_second_dpi(&mut app, &ctx);
+    let draft = app.dpi_panel.text_buffers.clone();
+    app.profiles_panel.editing_name = Some("Office".into());
+    frame(&mut app, &ctx, vec![key_pressed(egui::Key::Enter)]);
+    assert_eq!(app.config.profiles.active_profile().name, "Office");
+    assert_eq!(app.dpi_panel.text_buffers, draft);
+    assert!(app.save_pending);
+    assert!(app.confirmation.is_none());
+    assert!(handle.writes.borrow().is_empty());
+}
+
+fn show_mouse(app: &mut AttackSharkApp) {
+    use crate::protocol::{buttons::ButtonAction, LiftOffDistance, PowerConfig};
+    app.receiver_sync.observe(app.device.wireless_path(), false);
+    app.receiver_sync.use_local();
+    app.config
+        .profiles
+        .show_mouse(crate::device::MouseSettings {
+            firmware: 0x1000,
+            sensor: crate::protocol::SensorConfig {
+                lod: LiftOffDistance::OneMm,
+                dpi_stages: vec![800, 1000, 2400, 3200, 5000, 26000],
+                ..Default::default()
+            },
+            power: PowerConfig {
+                sleep_minutes: 0.5,
+                deep_sleep_minutes: 10,
+                key_debounce_ms: 8,
+            },
+            polling_rate: PollingRate::Hz1000,
+            buttons: crate::protocol::ButtonConfig {
+                button5_backward: ButtonAction::Macro { slot: 8 },
+                ..Default::default()
+            },
+        });
+}
+
+// Run actual egui widgets with no native window, real HID or config file.
+fn frame(
+    app: &mut AttackSharkApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1127., 760.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| app.show_settings(ctx),
+    )
+}
+
+fn click(app: &mut AttackSharkApp, ctx: &egui::Context, label: &str) {
+    frame(app, ctx, vec![]);
+    frame(app, ctx, vec![]);
+    let output = frame(app, ctx, vec![]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing {label}"));
+    click_at(app, ctx, pos);
+}
+
+fn click_at(app: &mut AttackSharkApp, ctx: &egui::Context, pos: Pos2) {
+    for pressed in [true, false] {
+        frame(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+fn edit_second_dpi(app: &mut AttackSharkApp, ctx: &egui::Context) {
+    // Click the second DPI slider without clicking its Apply button.
+    frame(app, ctx, vec![]);
+    let output = frame(app, ctx, vec![]);
+    let second = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == "50" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    let pos = second - Vec2::new(0., 60.);
+    click_at(app, ctx, pos);
+}
+
+#[test]
+fn live_polling_preserves_unapplied_dpi_and_other_mouse_values() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.perf_panel.expanded_polling = true;
+    let ctx = egui::Context::default();
+    let before = app.config.profiles.active_profile();
+    let expected = ApplyBurst::build(
+        &before.sensor,
+        &before.power,
+        PollingRate::Hz500,
+        &before.buttons,
+    )
+    .unwrap();
+    edit_second_dpi(&mut app, &ctx);
+    assert_ne!(app.dpi_panel.text_buffers[1], "1000");
+    assert!(handle.writes.borrow().is_empty());
+    click(&mut app, &ctx, "500Hz");
+    let writes = handle.writes.borrow();
+    assert_eq!(writes.len(), 5);
+    assert_eq!(writes[1], expected.sensor);
+    assert_eq!(writes[2], expected.power);
+    assert_eq!(writes[3], expected.polling);
+    assert_eq!(writes[4], expected.buttons);
+    drop(writes);
+    click(&mut app, &ctx, "Apply DPI");
+    let writes = handle.writes.borrow();
+    assert_eq!(writes.len(), 10);
+    assert_ne!(writes[6], expected.sensor);
+    assert_eq!(writes[8], expected.polling);
+}
+
+#[test]
+fn local_profiles_require_one_confirmation_per_full_write() {
+    for pid in [PRODUCT_ID_24G, crate::protocol::PRODUCT_ID_WIRED] {
+        let (mut app, handle) = app_with_mouse(pid);
+        app.config.auto_connect = false;
+        app.perf_panel.expanded_polling = true;
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Profile 2 (Gaming)");
+        assert_eq!(app.config.profiles.active_index, 1);
+        click(&mut app, &ctx, "500Hz");
+        assert_eq!(
+            app.config.profiles.active_profile().polling_rate,
+            PollingRate::Hz500
+        );
+        assert!(app.save_pending);
+        edit_second_dpi(&mut app, &ctx);
+        click(&mut app, &ctx, "Apply profile…");
+        assert!(app.confirmation.is_none());
+        click(&mut app, &ctx, "Save DPI");
+        click(&mut app, &ctx, "Apply profile…");
+        assert!(app.confirmation.is_some());
+        click(&mut app, &ctx, "Cancel");
+        assert!(app.confirmation.is_none());
+        assert!(handle.writes.borrow().is_empty());
+        click(&mut app, &ctx, "Apply profile…");
+        frame(&mut app, &ctx, vec![key_pressed(egui::Key::Escape)]);
+        assert!(app.confirmation.is_none());
+        assert!(handle.writes.borrow().is_empty());
+        click(&mut app, &ctx, "Apply profile…");
+        click(&mut app, &ctx, "Replace settings");
+        assert!(app.confirmation.is_none());
+        assert_eq!(handle.writes.borrow().len(), 5);
+        assert_eq!(
+            handle.writes.borrow()[3],
+            crate::protocol::build_polling_report(PollingRate::Hz500)
+        );
+        click(&mut app, &ctx, "250Hz");
+        assert_eq!(handle.writes.borrow().len(), 5);
+    }
+}
+
+#[test]
+fn local_macro_requires_confirmation_before_replacing_button_table() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    app.receiver_sync.observe(app.device.wireless_path(), false);
+    app.receiver_sync.use_local();
+    app.receiver_sync.failed = true;
+    let ctx = egui::Context::default();
+    let original = app.config.profiles.active_profile().buttons.clone();
+    app.request_macro(0, 5);
+    assert!(handle.writes.borrow().is_empty());
+    click(&mut app, &ctx, "Cancel");
+    assert_eq!(app.config.profiles.active_profile().buttons, original);
+    assert!(app.receiver_sync.failed);
+    app.request_macro(0, 5);
+    click(&mut app, &ctx, "Replace buttons & upload");
+    app.confirm_write(true);
+    let writes = handle.writes.borrow();
+    assert_eq!(
+        writes.iter().map(|b| b[0]).collect::<Vec<_>>(),
+        [12, 8, 9, 9, 9]
+    );
+    assert_eq!(&writes[1][24..27], &[0x12, 0, 8]);
+}
+
+#[test]
+fn cancelling_reset_keeps_the_live_snapshot() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "↺");
+    assert!(matches!(app.confirmation, Some(WriteRequest::ResetMouse)));
+    click(&mut app, &ctx, "Cancel");
+    assert!(app.confirmation.is_none());
+    assert_eq!(
+        app.config.profiles.active_profile().sensor.dpi_stages[1],
+        1000
+    );
+    assert!(handle.writes.borrow().is_empty());
+    click(&mut app, &ctx, "↺");
+    click(&mut app, &ctx, "Reset mouse");
+    assert_eq!(
+        app.config.profiles.active_profile().sensor.dpi_stages[1],
+        1600
+    );
+    assert_eq!(handle.writes.borrow().len(), 5);
+}
+
+#[test]
+fn sleep_cancels_pending_writes_and_blocks_live_changes() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.perf_panel.expanded_polling = true;
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "↺");
+    assert!(app.confirmation.is_some());
+    app.device.battery_status = crate::protocol::BatteryStatus::parse(&[3, 16, 64, 0, 8]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.confirmation.is_none());
+    click(&mut app, &ctx, "500Hz");
+    assert_eq!(
+        app.config.profiles.active_profile().polling_rate,
+        PollingRate::Hz1000
+    );
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn copying_and_resetting_a_local_profile_never_writes_to_the_mouse() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "+");
+    assert!(app.config.profiles.mouse.is_none());
+    assert_eq!(
+        app.config.profiles.active_profile().sensor.dpi_stages[1],
+        1000
+    );
+    click(&mut app, &ctx, "↺");
+    assert_eq!(
+        app.config.profiles.active_profile().sensor.dpi_stages[1],
+        1600
+    );
+    click(&mut app, &ctx, "🗑");
+    assert_eq!(app.config.profiles.profiles.len(), 2);
+    assert!(app.confirmation.is_none());
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn failed_live_write_cannot_be_replayed_by_the_next_edit() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.config
+        .profiles
+        .active_profile_mut()
+        .buttons
+        .button1_left = crate::protocol::buttons::ButtonAction::ButtonOff;
+    app.apply_current_configuration();
+    assert!(app.config.profiles.mouse.is_none());
+    app.perf_panel.expanded_polling = true;
+    click(&mut app, &egui::Context::default(), "500Hz");
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn selecting_a_saved_profile_leaves_live_mode_without_applying() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "Profile 1");
+    assert!(app.config.profiles.mouse.is_none());
+    assert!(app.save_pending);
+    assert!(handle.writes.borrow().is_empty());
+    click(&mut app, &ctx, "Apply profile…");
+    assert!(app.confirmation.is_some());
+    app.device = DeviceManager::default();
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.confirmation.is_none());
+    click(&mut app, &ctx, "Apply profile…");
+    assert!(app.confirmation.is_none());
+    assert!(handle.writes.borrow().is_empty());
+}

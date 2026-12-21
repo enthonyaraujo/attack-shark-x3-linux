@@ -39,7 +39,7 @@ A native, independent, and open-source **Rust** implementation for complete conf
   - New macros default to one run. Existing macros saved with `slot = 2` retain **While held**. Reassign a macro after editing it to update the mouse.
 - **Profiles and Persistence**:
   - Experimental **Mouse settings** view for compatible 2.4 GHz receivers. The app reads DPI, sensor options, power, polling rate and button assignments on connection.
-  - Select **+** in this view to save a separate local copy. Selecting a saved profile applies it to the mouse. Macro sequences remain local.
+  - Select **+** in this view to save a separate local copy. Selecting, renaming, adding, deleting or resetting a saved profile only changes local data. Macro sequences remain local until uploaded.
   - Automatic persistence in `~/.config/attack-shark-x3/config.toml`.
 - **Native Graphical Interface**:
   - Built with `egui/eframe`, using X11 or XWayland in Wayland sessions (GNOME, KDE Plasma, XFCE, etc.).
@@ -51,9 +51,20 @@ A native, independent, and open-source **Rust** implementation for complete conf
 
 Wake the X3 and disconnect the USB cable before opening the app. A successful
 read shows **Mouse settings · 2.4 GHz** without changing your saved profiles.
-If the receiver does not respond or fails validation, the app shows local settings.
-Use **Read mouse** to retry before applying changes. Set `auto_connect = false`
-in the configuration file to skip automatic reads.
+In this view, changing the polling rate or a button sends the updated settings
+using the values read from the mouse. DPI edits wait for **Apply DPI**. Resetting
+the mouse requires confirmation.
+
+**Local profile** appears on wired USB, after a failed read, when you select a
+saved profile or when `auto_connect = false`. Edits stay on this computer.
+Use **Read mouse** when available to return to the wireless settings.
+
+To replace the mouse settings with a saved profile, save any DPI edits with
+**Save DPI**, choose **Apply profile…**, review the values and select
+**Replace settings**. This replaces the full configuration, including button
+assignments. **Assign & Upload** from a local profile also asks before replacing
+the entire button table and uploading the selected macro. Cancel or press Esc to
+leave the mouse unchanged.
 
 To diagnose the receiver from a source checkout, close the GUI and run
 

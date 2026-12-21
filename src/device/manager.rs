@@ -103,9 +103,9 @@ impl SystemHidBackend {
 impl HidBackend for SystemHidBackend {
     fn enumerate(&mut self) -> Result<Vec<EnumeratedDevice>> {
         let api = self.ensure_api()?;
-        if let Err(e) = api.refresh_devices() {
-            warn!("HID refresh devices failed: {}", e);
-        }
+        // A stale enumeration cannot establish that a write still targets this X3.
+        api.refresh_devices()
+            .context("HID refresh devices failed")?;
         Ok(api
             .device_list()
             .map(|info| EnumeratedDevice {
@@ -153,6 +153,7 @@ pub struct DeviceManager {
     status_device: Option<Box<dyn HidHandle>>,
     status_path: Option<CString>,
     active_pid: Option<u16>,
+    config_generation: u64,
     pub connection_type: ConnectionType,
     pub battery_status: Option<BatteryStatus>,
     pub last_error: Option<String>,
@@ -167,6 +168,7 @@ impl Default for DeviceManager {
             status_device: None,
             status_path: None,
             active_pid: None,
+            config_generation: 0,
             connection_type: ConnectionType::Disconnected,
             battery_status: None,
             last_error: None,
@@ -316,6 +318,7 @@ impl DeviceManager {
                 match self.backend.open_path(&path) {
                     Ok(dev) => {
                         info!("Connected to Attack Shark X3 config interface at {:?}", path);
+                        self.config_generation += 1;
                         self.config_device = Some(dev);
                         self.config_path = Some(path);
                         self.last_error = None;
@@ -426,16 +429,39 @@ impl DeviceManager {
         super::readback::probe(dev, self.backend.as_ref())
     }
 
-    /// Send full configuration burst to mouse
-    pub fn send_burst(&mut self, burst: &ApplyBurst) -> Result<()> {
-        let was_open = self.config_device.is_some();
-        let prev_path = self.config_path.clone();
-        self.refresh_connection();
-        let reused_cached = was_open && self.config_device.is_some() && self.config_path == prev_path;
+    /// A reopened handle is a new session, even if Linux reused the hidraw path.
+    pub(crate) fn connection_id(&self) -> Option<u64> {
+        self.config_device.as_ref().map(|_| self.config_generation)
+    }
 
+    fn refresh_for_write(&mut self, expected: Option<u64>) -> Result<()> {
+        self.refresh_connection();
         if self.config_device.is_none() {
             return Err(self.missing_config_error());
         }
+        if let Some(id) = expected {
+            anyhow::ensure!(
+                self.connection_id() == Some(id),
+                "Mouse connection changed. Review settings and try again."
+            );
+        }
+        Ok(())
+    }
+
+    /// Send full configuration burst to mouse
+    pub fn send_burst(&mut self, burst: &ApplyBurst) -> Result<()> {
+        self.send_burst_for(burst, None)
+    }
+
+    /// A GUI write must never follow a reconnect or retry on a different handle.
+    pub(crate) fn send_burst_for(
+        &mut self,
+        burst: &ApplyBurst,
+        expected: Option<u64>,
+    ) -> Result<()> {
+        let previous = self.connection_id();
+        self.refresh_for_write(expected)?;
+        let reused_cached = expected.is_none() && self.connection_id() == previous;
 
         let mut reports_sent = 0usize;
         let first_result = {
@@ -481,6 +507,16 @@ impl DeviceManager {
 
     /// Stage the mapping in memory. Publish it locally only after the last page succeeds.
     pub fn assign_macro(&mut self, buttons: &mut crate::protocol::ButtonConfig, button: usize, item: &DeviceMacro) -> Result<()> {
+        self.assign_macro_for(buttons, button, item, None)
+    }
+
+    pub(crate) fn assign_macro_for(
+        &mut self,
+        buttons: &mut crate::protocol::ButtonConfig,
+        button: usize,
+        item: &DeviceMacro,
+        expected: Option<u64>,
+    ) -> Result<()> {
         use crate::protocol::{buttons::{button_hardware_macro_block, ButtonAction}, build_buttons_report};
         let block = button_hardware_macro_block(button).context("Invalid button")?;
         let mut next = buttons.clone();
@@ -494,7 +530,7 @@ impl DeviceManager {
         };
         *target = ButtonAction::Macro { slot: block };
         let mapping = build_buttons_report(&next)?;
-        self.send_macro(item, block, Some(&mapping))?;
+        self.send_macro(item, block, Some(&mapping), expected)?;
         *buttons = next;
         Ok(())
     }
@@ -504,15 +540,21 @@ impl DeviceManager {
     }
 
     pub fn upload_macro_to_button(&mut self, item: &DeviceMacro, block: u8) -> Result<()> {
-        self.send_macro(item, block, None)
+        self.send_macro(item, block, None, None)
     }
 
-    fn send_macro(&mut self, item: &DeviceMacro, block: u8, mapping: Option<&[u8]>) -> Result<()> {
+    fn send_macro(
+        &mut self,
+        item: &DeviceMacro,
+        block: u8,
+        mapping: Option<&[u8]>,
+        expected: Option<u64>,
+    ) -> Result<()> {
         let (first, second, last) = item.build_chunks_for_block(block)?;
-        let was_open = self.config_device.is_some();
         let previous = self.config_path.clone();
-        self.refresh_connection();
-        let mut retry = was_open && previous == self.config_path;
+        let was_open = self.config_device.is_some();
+        self.refresh_for_write(expected)?;
+        let mut retry = expected.is_none() && was_open && previous == self.config_path;
         loop {
             let dev = self.config_device.as_deref().ok_or_else(|| self.missing_config_error())?;
             let mut started = false;
@@ -546,7 +588,7 @@ impl DeviceManager {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::protocol::{
         macro_upload::MacroEvent, ButtonConfig, PollingRate, PowerConfig, SensorConfig,
@@ -558,15 +600,16 @@ mod tests {
     #[derive(Default)]
     struct SharedMockState {
         devices: Vec<EnumeratedDevice>,
+        fail_enumeration: bool,
         open_results: HashMap<CString, Vec<std::result::Result<Rc<MockHandleState>, OpenDeviceError>>>,
         opened_paths: Vec<CString>,
         waits: Vec<Duration>,
     }
 
-    struct MockHandleState {
+    pub(crate) struct MockHandleState {
         label: String,
         alive: RefCell<bool>,
-        writes: RefCell<Vec<Vec<u8>>>,
+        pub(crate) writes: RefCell<Vec<Vec<u8>>>,
         reads: RefCell<Vec<Result<Vec<u8>>>>,
     }
 
@@ -628,6 +671,7 @@ mod tests {
 
     impl HidBackend for MockBackend {
         fn enumerate(&mut self) -> Result<Vec<EnumeratedDevice>> {
+            anyhow::ensure!(!self.0.borrow().fail_enumeration, "Enumeration unavailable");
             Ok(self.0.borrow().devices.clone())
         }
 
@@ -664,6 +708,20 @@ mod tests {
             usage_page,
             path: CString::new(path).unwrap(),
         }
+    }
+
+    pub(crate) fn connected_mouse(pid: u16) -> (DeviceManager, Rc<MockHandleState>) {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("X3");
+        let device = dev_entry(pid, 2, CONFIG_USAGE_PAGE, "/dev/test");
+        state
+            .borrow_mut()
+            .open_results
+            .insert(device.path.clone(), vec![Ok(handle.clone())]);
+        state.borrow_mut().devices.push(device);
+        let mut manager = DeviceManager::with_backend(Box::new(MockBackend(state)));
+        assert!(manager.refresh_connection().is_connected());
+        (manager, handle)
     }
 
     #[test]
@@ -826,6 +884,74 @@ mod tests {
         mgr.send_burst(&sample_burst()).unwrap();
         assert_eq!(mgr.connection_type, ConnectionType::Wireless24G);
         assert_eq!(receiver_handle.writes.borrow().len(), 5);
+    }
+
+    #[test]
+    fn gui_write_requires_a_fresh_device_list() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("wired");
+        let wired = dev_entry(PRODUCT_ID_WIRED, 2, CONFIG_USAGE_PAGE, "/dev/cable");
+        state
+            .borrow_mut()
+            .open_results
+            .insert(wired.path.clone(), vec![Ok(handle.clone())]);
+        state.borrow_mut().devices.push(wired);
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state.clone())));
+        assert_eq!(mgr.refresh_connection(), ConnectionType::WiredUsb);
+        let session = mgr.connection_id().unwrap();
+        state.borrow_mut().fail_enumeration = true;
+        assert!(mgr.send_burst_for(&sample_burst(), Some(session)).is_err());
+        assert!(handle.writes.borrow().is_empty());
+        assert!(mgr.connection_id().is_none());
+    }
+
+    #[test]
+    fn gui_write_does_not_retry_on_a_reused_path() {
+        let (mut mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        let session = mgr.connection_id().unwrap();
+        handle.disconnect();
+        assert!(mgr.send_burst_for(&sample_burst(), Some(session)).is_err());
+        assert!(mgr.connection_id().is_none());
+        mgr.refresh_connection();
+        assert_ne!(mgr.connection_id(), Some(session));
+        assert!(mgr.send_burst_for(&sample_burst(), Some(session)).is_err());
+        assert!(handle.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn gui_write_cannot_follow_a_transport_change() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let receiver = MockHandleState::new("receiver");
+        let cable = MockHandleState::new("cable");
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state.clone())));
+        let mut buttons = ButtonConfig::default();
+        let item = crate::macros::MacroItem::default().to_device_macro();
+        for is_macro in [false, true] {
+            let wired = dev_entry(PRODUCT_ID_WIRED, 2, CONFIG_USAGE_PAGE, "/dev/cable");
+            let radio = dev_entry(PRODUCT_ID_24G, 2, CONFIG_USAGE_PAGE, "/dev/receiver");
+            {
+                let mut s = state.borrow_mut();
+                s.open_results
+                    .insert(wired.path.clone(), vec![Ok(cable.clone())]);
+                s.open_results
+                    .insert(radio.path.clone(), vec![Ok(receiver.clone())]);
+                s.devices = vec![wired, radio];
+            }
+            assert_eq!(mgr.refresh_connection(), ConnectionType::WiredUsb);
+            let target = mgr.connection_id().unwrap();
+            state.borrow_mut().devices.remove(0);
+            let result = if is_macro {
+                mgr.assign_macro_for(&mut buttons, 4, &item, Some(target))
+            } else {
+                mgr.send_burst_for(&sample_burst(), Some(target))
+            };
+            assert!(
+                receiver.writes.borrow().is_empty(),
+                "Sent to a different device"
+            );
+            assert!(result.is_err());
+            assert_eq!(buttons, ButtonConfig::default());
+        }
     }
 
     #[test]

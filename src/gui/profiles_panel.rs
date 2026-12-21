@@ -10,8 +10,9 @@ use crate::protocol::BatteryStatus;
 pub enum ProfileChange {
     #[default]
     None,
-    SaveCopy,
-    Apply,
+    SaveLocal,
+    Renamed,
+    ResetMouse,
 }
 
 pub struct ProfilesPanel {
@@ -79,7 +80,7 @@ impl ProfilesPanel {
                                             profiles.mouse = None;
                                             self.editing_name = None;
                                             profiles.active_index = i;
-                                            change = ProfileChange::Apply;
+                                            change = ProfileChange::SaveLocal;
                                         }
 
                                         let painter = ui.painter_at(rect);
@@ -136,8 +137,8 @@ impl ProfilesPanel {
                         if make_btn(ui, "+", add_tip).clicked() {
                             let count = profiles.profiles.len() + 1;
                             profiles.add_profile(format!("Profile{}", count));
-                            // Copying a snapshot should never send a configuration burst.
-                            change = if live { ProfileChange::SaveCopy } else { ProfileChange::Apply };
+                            self.editing_name = None;
+                            change = ProfileChange::SaveLocal;
                         }
 
                         ui.add_enabled_ui(!live, |ui| {
@@ -145,7 +146,8 @@ impl ProfilesPanel {
                             if make_btn(ui, "🗑", "Delete active profile").clicked()
                                 && profiles.delete_profile(profiles.active_index)
                             {
-                                change = ProfileChange::Apply;
+                                self.editing_name = None;
+                                change = ProfileChange::SaveLocal;
                             }
 
                             // 3. Rename
@@ -167,8 +169,13 @@ impl ProfilesPanel {
 
                         // 6. Reset
                         if make_btn(ui, "↺", "Reset active profile to defaults").clicked() {
-                            profiles.reset_active();
-                            change = ProfileChange::Apply;
+                            self.editing_name = None;
+                            if live {
+                                change = ProfileChange::ResetMouse;
+                            } else {
+                                profiles.reset_active();
+                                change = ProfileChange::SaveLocal;
+                            }
                         }
                     });
 
@@ -179,7 +186,7 @@ impl ProfilesPanel {
                             if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 if !edit_name.trim().is_empty() {
                                     profiles.active_profile_mut().name = edit_name.trim().to_string();
-                                    change = ProfileChange::Apply;
+                                    change = ProfileChange::Renamed;
                                 }
                             } else {
                                 self.editing_name = Some(edit_name);

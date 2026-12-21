@@ -3,7 +3,10 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
-use tracing::error;
+
+mod confirmation;
+
+use confirmation::WriteRequest;
 
 use crate::config::AppConfig;
 use crate::device::{sync::ReceiverSync, ConnectionType, DeviceManager};
@@ -15,8 +18,11 @@ use crate::window::WindowState;
 
 pub struct AttackSharkApp {
     config: AppConfig,
+    save_pending: bool,
     device: DeviceManager,
     receiver_sync: ReceiverSync,
+    connection_id: Option<u64>,
+    confirmation: Option<WriteRequest>,
     buttons_panel: ButtonsPanel,
     profiles_panel: ProfilesPanel,
     mouse_view: MouseView,
@@ -45,8 +51,20 @@ impl AttackSharkApp {
         let (tray_tx, tray_rx) = channel();
         let tray = AttackSharkTray::spawn_service(tray_tx, cc.egui_ctx.clone());
 
+        Self::from_parts(config, device, tray, tray_rx)
+    }
+
+    fn from_parts(
+        config: AppConfig,
+        device: DeviceManager,
+        tray: Option<TrayService>,
+        tray_rx: Receiver<TrayEvent>,
+    ) -> Self {
         let app = Self {
             config,
+            save_pending: false,
+            connection_id: device.connection_id(),
+            confirmation: None,
             device,
             receiver_sync: ReceiverSync::default(),
             buttons_panel: ButtonsPanel::default(),
@@ -112,38 +130,82 @@ impl AttackSharkApp {
         self.status_message = Some((text.into(), Instant::now()));
     }
 
+    fn reset_editors(&mut self) {
+        self.confirmation = None;
+        self.buttons_panel = ButtonsPanel::default();
+        self.dpi_panel.text_buffers.clear();
+        self.profiles_panel.editing_name = None;
+    }
+
     fn sync_mouse_settings(&mut self, ctx: &egui::Context) {
         let path = self.device.wireless_path().filter(|_| self.config.auto_connect);
+        let can_read = path.is_some();
         let sleeping = self.device.battery_status.is_some_and(|b| b.is_sleeping);
-        if self.receiver_sync.observe(path, sleeping) {
+        let reconnected = self.connection_id != self.device.connection_id();
+        if reconnected {
+            self.connection_id = self.device.connection_id();
+            // Invalidate even a pending read if the kernel reused the same path.
+            self.receiver_sync.observe(None, false);
+        }
+        if self.receiver_sync.observe(path, sleeping) || reconnected {
             self.config.profiles.mouse = None;
-            self.dpi_panel.text_buffers.clear();
-            self.profiles_panel.editing_name = None;
+            self.reset_editors();
+        }
+        if sleeping || !self.window.visible {
+            self.confirmation = None;
         }
         if let Some(result) = self.receiver_sync.poll() {
             match result {
                 Ok(settings) => {
                     self.config.profiles.show_mouse(settings);
-                    self.dpi_panel.text_buffers.clear();
-                    self.profiles_panel.editing_name = None;
+                    self.reset_editors();
                     self.set_status("Loaded settings from the mouse.");
                 }
                 Err(e) => {
                     tracing::warn!("Wireless readback unavailable: {e:#}");
+                    self.config.profiles.mouse = None;
                     self.status_message = None;
                 }
             }
         }
         let mut retry = false;
-        if self.receiver_sync.failed {
-            egui::TopBottomPanel::bottom("read_failure").show(ctx, |ui| {
+        let mut apply_profile = false;
+        if self.config.profiles.mouse.is_none() && !self.receiver_sync.busy() {
+            let draft = self
+                .dpi_panel
+                .has_draft(&self.config.profiles.active_profile().sensor);
+            egui::TopBottomPanel::bottom("local_settings").show(ctx, |ui| {
+                if self.confirmation.is_some() {
+                    ui.disable();
+                }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Showing local settings. Wake the mouse and try again.");
-                    retry = ui.button("Read mouse").clicked();
+                    ui.strong("Local profile");
+                    if self.receiver_sync.failed {
+                        ui.label("Could not read the mouse. Wake it and retry. Edits stay local.");
+                    } else {
+                        ui.label("Edits stay on this computer until you apply the profile.");
+                    }
+                    if can_read {
+                        retry = ui.button("Read mouse").clicked();
+                    }
+                    apply_profile = ui
+                        .add_enabled(
+                            self.connection_id.is_some() && !sleeping && !draft,
+                            egui::Button::new("Apply profile…"),
+                        )
+                        .clicked();
+                    if draft {
+                        ui.label("Save DPI before applying the profile.");
+                    }
                 });
             });
         }
-        self.receiver_sync.start(ctx, retry);
+        if self.confirmation.is_none() {
+            self.receiver_sync.start(ctx, retry);
+            if apply_profile && !self.receiver_sync.busy() {
+                self.confirmation = Some(WriteRequest::Profile);
+            }
+        }
         if self.receiver_sync.busy() {
             egui::TopBottomPanel::bottom("reading_mouse").show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -154,28 +216,97 @@ impl AttackSharkApp {
         }
     }
 
+    // Only a validated, transient snapshot is eligible for a direct edit.
+    // A failed, disabled or unsupported read leaves the local profile offline.
     fn apply_current_configuration(&mut self) {
-        self.receiver_sync.use_local();
-        let profile = self.config.profiles.active_profile();
-        match ApplyBurst::build(
-            &profile.sensor,
-            &profile.power,
-            profile.polling_rate,
-            &profile.buttons,
-        ) {
-            Ok(burst) => match self.device.send_burst(&burst) {
-                Ok(_) => {
-                    self.set_status("Settings applied successfully to mouse!");
-                    let _ = self.config.save();
+        if self.config.profiles.mouse.is_some() {
+            self.send_request(WriteRequest::Profile);
+        } else {
+            self.save_pending = true;
+        }
+    }
+
+    fn request_macro(&mut self, macro_idx: usize, button: usize) {
+        let Some(item) = self.config.macros.get(macro_idx) else {
+            return;
+        };
+        let request = WriteRequest::Macro {
+            button,
+            item: item.to_device_macro(),
+        };
+        if self.config.profiles.mouse.is_some() {
+            self.send_request(request);
+        } else if self.connection_id.is_some()
+            && !self.device.battery_status.is_some_and(|b| b.is_sleeping)
+        {
+            self.confirmation = Some(request);
+        } else {
+            self.set_status("Connect or wake the mouse to upload a macro.");
+        }
+    }
+
+    fn confirm_write(&mut self, accepted: bool) {
+        if let Some(request) = self.confirmation.take() {
+            if accepted {
+                self.send_request(request);
+            }
+        }
+    }
+
+    fn send_request(&mut self, request: WriteRequest) {
+        let Some(id) = self.connection_id else { return };
+        if self.receiver_sync.busy()
+            || self.device.connection_id() != Some(id)
+            || self.device.battery_status.is_some_and(|b| b.is_sleeping)
+        {
+            self.set_status("Mouse unavailable. Review settings and try again.");
+            return;
+        }
+
+        let result = match request {
+            WriteRequest::Macro { button, item } => {
+                let buttons = &mut self.config.profiles.active_profile_mut().buttons;
+                self.device
+                    .assign_macro_for(buttons, button, &item, Some(id))
+                    .map(|()| format!("Macro sent to button {button}."))
+            }
+            WriteRequest::Profile | WriteRequest::ResetMouse => {
+                let mut profile = self.config.profiles.active_profile().clone();
+                if matches!(request, WriteRequest::ResetMouse) {
+                    profile = crate::profiles::Profile {
+                        name: profile.name,
+                        id: profile.id,
+                        ..Default::default()
+                    };
                 }
-                Err(e) => {
-                    error!("Failed to apply settings: {}", e);
-                    self.set_status(format!("Error: {}", e));
-                }
-            },
+                ApplyBurst::build(
+                    &profile.sensor,
+                    &profile.power,
+                    profile.polling_rate,
+                    &profile.buttons,
+                )
+                .and_then(|burst| self.device.send_burst_for(&burst, Some(id)))
+                .map(|()| {
+                    if matches!(request, WriteRequest::ResetMouse) {
+                        self.config.profiles.mouse = Some(profile);
+                        self.dpi_panel.text_buffers.clear();
+                    }
+                    "Settings sent to the mouse.".to_owned()
+                })
+            }
+        };
+        match result {
+            Ok(message) => {
+                self.set_status(message);
+                self.save_pending = true;
+            }
             Err(e) => {
-                error!("Packet generation error: {}", e);
-                self.set_status(format!("Config error: {}", e));
+                // A failed or partial write must not seed the next automatic burst.
+                if self.config.profiles.mouse.take().is_some() {
+                    self.reset_editors();
+                }
+                tracing::error!("Mouse write failed: {e:#}");
+                self.set_status(format!("Mouse write failed: {e:#}"));
             }
         }
     }
@@ -234,8 +365,30 @@ impl eframe::App for AttackSharkApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
+        self.show_settings(ctx);
+        if std::mem::take(&mut self.save_pending) {
+            if let Err(e) = self.config.save() {
+                self.set_status(format!("Could not save local settings: {e}"));
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.config.save();
+        if let Some(tray) = self.tray.take() {
+            tray.handle.shutdown().wait();
+        }
+    }
+}
+
+impl AttackSharkApp {
+    fn show_settings(&mut self, ctx: &egui::Context) {
         self.sync_mouse_settings(ctx);
         let reading = self.receiver_sync.busy();
+        let confirming = self.confirmation.is_some();
+        let live = self.config.profiles.mouse.is_some();
+        let sleeping = self.device.battery_status.is_some_and(|b| b.is_sleeping);
+        let blocked = reading || (live && sleeping);
         let mut trigger_apply = false;
         let mut profile_change = ProfileChange::None;
         let logo_opt = self.ensure_logo(ctx).cloned();
@@ -296,7 +449,7 @@ impl eframe::App for AttackSharkApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(COLOR_BG_DARK))
             .show(ctx, |ui| {
-                if reading {
+                if blocked || confirming {
                     ui.disable();
                 }
                 let total_w = ui.available_width();
@@ -331,8 +484,8 @@ impl eframe::App for AttackSharkApp {
                                     self.device.connection_type,
                                     self.device.battery_status,
                                 );
-                                if profile_change == ProfileChange::Apply {
-                                    self.dpi_panel.text_buffers.clear();
+                                if profile_change == ProfileChange::SaveLocal {
+                                    self.reset_editors();
                                 }
                             });
 
@@ -342,12 +495,8 @@ impl eframe::App for AttackSharkApp {
                             ui.vertical(|ui| {
                                 let center_w = (total_w - (panel_w * 2.0) - (col_gap * 2.0) - (margin_x * 2.0)).clamp(300.0, 480.0);
                                 ui.set_width(center_w);
-                                let is_sleeping = self
-                                    .device
-                                    .battery_status
-                                    .is_some_and(|b| b.is_sleeping);
                                 self.mouse_view
-                                    .show(ui, self.device.connection_type, is_sleeping);
+                                    .show(ui, self.device.connection_type, sleeping);
                             });
 
                             ui.add_space(col_gap);
@@ -356,7 +505,7 @@ impl eframe::App for AttackSharkApp {
                             ui.vertical(|ui| {
                                 ui.set_width(panel_w);
                                 let profile = self.config.profiles.active_profile_mut();
-                                self.dpi_panel.show(ui, &mut profile.sensor);
+                                self.dpi_panel.show(ui, &mut profile.sensor, live);
                                 if self.dpi_panel.pending_apply {
                                     self.dpi_panel.pending_apply = false;
                                     trigger_apply = true;
@@ -379,7 +528,13 @@ impl eframe::App for AttackSharkApp {
                     });
             });
 
-        if reading {
+        if blocked {
+            return;
+        }
+        if let Some(request) = &self.confirmation {
+            if let Some(accepted) = request.show(ctx, self.config.profiles.active_profile()) {
+                self.confirm_write(accepted);
+            }
             return;
         }
         // Button Keybind / Macro Assignment Modals
@@ -404,34 +559,17 @@ impl eframe::App for AttackSharkApp {
         }
 
         if let Some((macro_idx, button)) = self.buttons_panel.pending_macro_upload.take() {
-            if let Some(item) = self.config.macros.get(macro_idx) {
-                self.receiver_sync.use_local();
-                let buttons = &mut self.config.profiles.active_profile_mut().buttons;
-                match self.device.assign_macro(buttons, button, &item.to_device_macro()) {
-                    Ok(()) => match self.config.save() {
-                        Ok(()) => self.set_status(format!("Macro assigned to button {button}.")),
-                        Err(e) => self.set_status(format!("Macro sent, but local save failed: {e}")),
-                    },
-                    Err(e) => self.set_status(format!("Macro upload failed: {e:#}")),
-                }
+            self.request_macro(macro_idx, button);
+        } else {
+            match profile_change {
+                ProfileChange::SaveLocal | ProfileChange::Renamed => self.save_pending = true,
+                ProfileChange::ResetMouse => self.confirmation = Some(WriteRequest::ResetMouse),
+                ProfileChange::None if trigger_apply => self.apply_current_configuration(),
+                ProfileChange::None => {}
             }
-            return;
-        }
-
-        if profile_change != ProfileChange::None {
-            if let Err(e) = self.config.save() {
-                self.set_status(format!("Could not save profile: {e}"));
-            }
-        }
-        if profile_change == ProfileChange::Apply || trigger_apply {
-            self.apply_current_configuration();
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let _ = self.config.save();
-        if let Some(tray) = self.tray.take() {
-            tray.handle.shutdown().wait();
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

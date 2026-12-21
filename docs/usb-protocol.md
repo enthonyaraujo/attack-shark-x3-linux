@@ -47,6 +47,15 @@ Each parameter byte is encoded as `[value, 0xFF - value]`.
   - 125 Hz: `0x08` (`0xF7`)
 
 ## 3. Transmission Sequence (Apply Burst)
+
+The GUI sends a burst directly for an edit only when it has a validated
+wireless snapshot for the current connection. Pending DPI edits stay outside
+the burst until **Apply DPI**. Applying a local profile or resetting the mouse
+requires explicit confirmation. Assigning a macro from a local profile also
+requires confirmation because report `0x08` replaces the entire button table.
+The GUI cancels pending confirmations on sleep or reconnection and never
+retries a write on a newly opened handle, even if the device path matches.
+
 When settings are applied, the driver transmits the reports in this strict sequence:
 1. Report `0x0C` (Commit lead)
 2. Report `0x04` (Sensor & DPI)

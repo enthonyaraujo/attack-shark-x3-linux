@@ -10,6 +10,10 @@ use crate::protocol::sensor::SensorConfig;
 pub struct DpiPanel {
     pub is_expanded: bool,
     pub pending_apply: bool,
+    // Sliders and stage selection are drafts until the DPI button is pressed.
+    // Other settings also transmit report 0x04 and must not pick up these edits.
+    draft_stages: Vec<u32>,
+    draft_active: usize,
     /// Buffers for each stage's text input field
     pub text_buffers: Vec<String>,
 }
@@ -19,14 +23,29 @@ impl Default for DpiPanel {
         Self {
             is_expanded: true,
             pending_apply: false,
+            draft_stages: Vec::new(),
+            draft_active: 0,
             text_buffers: Vec::new(),
         }
     }
 }
 
 impl DpiPanel {
+    pub(crate) fn has_draft(&self, sensor: &SensorConfig) -> bool {
+        !self.text_buffers.is_empty()
+            && (self.draft_active != sensor.active_stage
+                || self.draft_stages != sensor.dpi_stages
+                || self
+                    .text_buffers
+                    .iter()
+                    .zip(&sensor.dpi_stages)
+                    .any(|(text, dpi)| text.trim().parse().ok() != Some(*dpi)))
+    }
+
     fn sync_buffers(&mut self, sensor: &SensorConfig) {
         if self.text_buffers.len() != sensor.dpi_stages.len() {
+            self.draft_stages.clone_from(&sensor.dpi_stages);
+            self.draft_active = sensor.active_stage;
             self.text_buffers = sensor
                 .dpi_stages
                 .iter()
@@ -35,7 +54,7 @@ impl DpiPanel {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, sensor: &mut SensorConfig) {
+    pub fn show(&mut self, ui: &mut egui::Ui, sensor: &mut SensorConfig, live: bool) {
         self.sync_buffers(sensor);
 
         // Header matching original Attack Shark title bar
@@ -65,8 +84,8 @@ impl DpiPanel {
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
 
                     for i in 0..stage_count {
-                        let is_active = sensor.active_stage == i;
-                        let current_dpi = sensor.dpi_stages[i];
+                        let is_active = self.draft_active == i;
+                        let current_dpi = self.draft_stages[i];
 
                         ui.vertical(|ui| {
                             ui.set_width(col_w);
@@ -102,7 +121,7 @@ impl DpiPanel {
                                     let new_norm = 1.0 - ((pointer_pos.y - track_top) / usable_track_h).clamp(0.0, 1.0);
                                     let calc_dpi = 50.0 + new_norm * (26000.0 - 50.0);
                                     let clamped = clamp_dpi(calc_dpi.round() as u32);
-                                    sensor.dpi_stages[i] = clamped;
+                                    self.draft_stages[i] = clamped;
                                     if let Some(buf) = self.text_buffers.get_mut(i) {
                                         *buf = format!("{}", clamped);
                                     }
@@ -181,14 +200,14 @@ impl DpiPanel {
                                     if edit_resp.lost_focus() || enter_pressed {
                                         if let Ok(val) = buf.trim().parse::<u32>() {
                                             let clamped = clamp_dpi(val);
-                                            sensor.dpi_stages[i] = clamped;
+                                            self.draft_stages[i] = clamped;
                                             *buf = format!("{}", clamped);
                                         } else {
-                                            *buf = format!("{}", sensor.dpi_stages[i]);
+                                            *buf = format!("{}", self.draft_stages[i]);
                                         }
                                     } else if !is_focused {
                                         // Keep synchronized when not typing
-                                        *buf = format!("{}", sensor.dpi_stages[i]);
+                                        *buf = format!("{}", self.draft_stages[i]);
                                     }
                                 }
                             });
@@ -204,7 +223,7 @@ impl DpiPanel {
                                 );
 
                                 if dot_resp.clicked() {
-                                    sensor.active_stage = i;
+                                    self.draft_active = i;
                                 }
 
                                 let dot_painter = ui.painter_at(dot_rect);
@@ -245,9 +264,9 @@ impl DpiPanel {
                 // 6. Centered Apply Button
                 ui.vertical_centered(|ui| {
                     let apply_btn = ui.add_sized(
-                        Vec2::new(72.0, 24.0),
+                        Vec2::new(92.0, 24.0),
                         egui::Button::new(
-                            egui::RichText::new("Apply")
+                            egui::RichText::new(if live { "Apply DPI" } else { "Save DPI" })
                                 .color(COLOR_TEXT_PRIMARY)
                                 .size(11.5),
                         )
@@ -260,12 +279,12 @@ impl DpiPanel {
                         for (idx, buf) in self.text_buffers.iter_mut().enumerate() {
                             if let Ok(val) = buf.trim().parse::<u32>() {
                                 let clamped = clamp_dpi(val);
-                                if idx < sensor.dpi_stages.len() {
-                                    sensor.dpi_stages[idx] = clamped;
-                                }
+                                self.draft_stages[idx] = clamped;
                                 *buf = format!("{}", clamped);
                             }
                         }
+                        sensor.dpi_stages.clone_from(&self.draft_stages);
+                        sensor.active_stage = self.draft_active;
                         self.pending_apply = true;
                     }
                 });

@@ -78,7 +78,9 @@ To check the normal build:
    RUST_LOG=info ./target/debug/attack-shark-x3
    ```
 
-4. Select 125 Hz, wait for the apply operation to finish, and measure continuous
+4. Check for **Mouse settings · 2.4 GHz**. If **Local profile** appears, wake
+   the mouse and use **Read mouse** to load its settings before continuing.
+   Select 125 Hz, wait for the apply operation to finish, and measure continuous
    movement with `evhz`. Repeat at 250, 500 and 1000 Hz.
 5. The terminal should show `Wireless24G`, `delay_ms=500`, and a different
    `polling_report` for each rate. For 125 Hz the report is
