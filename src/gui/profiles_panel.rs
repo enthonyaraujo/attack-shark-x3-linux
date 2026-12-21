@@ -6,6 +6,14 @@ use crate::gui::theme::*;
 use crate::profiles::ProfileManager;
 use crate::protocol::BatteryStatus;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProfileChange {
+    #[default]
+    None,
+    SaveCopy,
+    Apply,
+}
+
 pub struct ProfilesPanel {
     pub is_expanded_profiles: bool,
     pub is_expanded_power: bool,
@@ -29,8 +37,8 @@ impl ProfilesPanel {
         profiles: &mut ProfileManager,
         connection: ConnectionType,
         battery: Option<BatteryStatus>,
-        on_profile_changed: &mut bool,
-    ) {
+    ) -> ProfileChange {
+        let mut change = ProfileChange::None;
         // --- 1. PROFILE SECTION ---
         collapsible_section_header(ui, "Profile", &mut self.is_expanded_profiles);
 
@@ -54,19 +62,24 @@ impl ProfilesPanel {
                             egui::ScrollArea::vertical()
                                 .max_height(list_h)
                                 .show(ui, |ui| {
+                                    if profiles.mouse.is_some() {
+                                        ui.colored_label(COLOR_CONNECTED_GREEN, "Mouse settings · 2.4 GHz");
+                                    }
                                     let active_idx = profiles.active_index;
                                     for i in 0..profiles.profiles.len() {
                                         let name = profiles.profiles[i].name.clone();
-                                        let is_active = i == active_idx;
+                                        let is_active = profiles.mouse.is_none() && i == active_idx;
 
                                         let (rect, resp) = ui.allocate_exact_size(
                                             Vec2::new(ui.available_width(), 24.0),
                                             egui::Sense::click(),
                                         );
 
-                                        if resp.clicked() && profiles.active_index != i {
+                                        if resp.clicked() && !is_active {
+                                            profiles.mouse = None;
+                                            self.editing_name = None;
                                             profiles.active_index = i;
-                                            *on_profile_changed = true;
+                                            change = ProfileChange::Apply;
                                         }
 
                                         let painter = ui.painter_at(rect);
@@ -118,24 +131,29 @@ impl ProfilesPanel {
                         };
 
                         // 1. Add
-                        if make_btn(ui, "+", "Add new profile").clicked() {
+                        let live = profiles.mouse.is_some();
+                        let add_tip = if live { "Copy mouse settings to a new profile" } else { "Add new profile" };
+                        if make_btn(ui, "+", add_tip).clicked() {
                             let count = profiles.profiles.len() + 1;
                             profiles.add_profile(format!("Profile{}", count));
-                            *on_profile_changed = true;
+                            // Copying a snapshot should never send a configuration burst.
+                            change = if live { ProfileChange::SaveCopy } else { ProfileChange::Apply };
                         }
 
-                        // 2. Delete
-                        if make_btn(ui, "🗑", "Delete active profile").clicked() {
-                            if profiles.delete_profile(profiles.active_index) {
-                                *on_profile_changed = true;
+                        ui.add_enabled_ui(!live, |ui| {
+                            // 2. Delete
+                            if make_btn(ui, "🗑", "Delete active profile").clicked()
+                                && profiles.delete_profile(profiles.active_index)
+                            {
+                                change = ProfileChange::Apply;
                             }
-                        }
 
-                        // 3. Rename
-                        if make_btn(ui, "✎", "Rename profile").clicked() {
-                            let cur_name = profiles.active_profile().name.clone();
-                            self.editing_name = Some(cur_name);
-                        }
+                            // 3. Rename
+                            if make_btn(ui, "✎", "Rename profile").clicked() {
+                                let cur_name = profiles.active_profile().name.clone();
+                                self.editing_name = Some(cur_name);
+                            }
+                        });
 
                         // 4. Export
                         if make_btn(ui, "📤", "Export profile").clicked() {
@@ -150,7 +168,7 @@ impl ProfilesPanel {
                         // 6. Reset
                         if make_btn(ui, "↺", "Reset active profile to defaults").clicked() {
                             profiles.reset_active();
-                            *on_profile_changed = true;
+                            change = ProfileChange::Apply;
                         }
                     });
 
@@ -161,7 +179,7 @@ impl ProfilesPanel {
                             if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 if !edit_name.trim().is_empty() {
                                     profiles.active_profile_mut().name = edit_name.trim().to_string();
-                                    *on_profile_changed = true;
+                                    change = ProfileChange::Apply;
                                 }
                             } else {
                                 self.editing_name = Some(edit_name);
@@ -271,5 +289,6 @@ impl ProfilesPanel {
                     });
                 });
         }
+        change
     }
 }

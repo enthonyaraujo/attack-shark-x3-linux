@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use tracing::error;
 
 use crate::config::AppConfig;
-use crate::device::{ConnectionType, DeviceManager};
-use crate::gui::*;
+use crate::device::{sync::ReceiverSync, ConnectionType, DeviceManager};
+use crate::gui::{profiles_panel::ProfileChange, *};
 use crate::protocol::ApplyBurst;
 use crate::permissions::PermissionSetup;
 use crate::tray::{AttackSharkTray, TrayEvent, TrayService};
@@ -16,6 +16,7 @@ use crate::window::WindowState;
 pub struct AttackSharkApp {
     config: AppConfig,
     device: DeviceManager,
+    receiver_sync: ReceiverSync,
     buttons_panel: ButtonsPanel,
     profiles_panel: ProfilesPanel,
     mouse_view: MouseView,
@@ -47,6 +48,7 @@ impl AttackSharkApp {
         let app = Self {
             config,
             device,
+            receiver_sync: ReceiverSync::default(),
             buttons_panel: ButtonsPanel::default(),
             profiles_panel: ProfilesPanel::default(),
             mouse_view: MouseView::default(),
@@ -110,7 +112,50 @@ impl AttackSharkApp {
         self.status_message = Some((text.into(), Instant::now()));
     }
 
+    fn sync_mouse_settings(&mut self, ctx: &egui::Context) {
+        let path = self.device.wireless_path().filter(|_| self.config.auto_connect);
+        let sleeping = self.device.battery_status.is_some_and(|b| b.is_sleeping);
+        if self.receiver_sync.observe(path, sleeping) {
+            self.config.profiles.mouse = None;
+            self.dpi_panel.text_buffers.clear();
+            self.profiles_panel.editing_name = None;
+        }
+        if let Some(result) = self.receiver_sync.poll() {
+            match result {
+                Ok(settings) => {
+                    self.config.profiles.show_mouse(settings);
+                    self.dpi_panel.text_buffers.clear();
+                    self.profiles_panel.editing_name = None;
+                    self.set_status("Loaded settings from the mouse.");
+                }
+                Err(e) => {
+                    tracing::warn!("Wireless readback unavailable: {e:#}");
+                    self.status_message = None;
+                }
+            }
+        }
+        let mut retry = false;
+        if self.receiver_sync.failed {
+            egui::TopBottomPanel::bottom("read_failure").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Showing local settings. Wake the mouse and try again.");
+                    retry = ui.button("Read mouse").clicked();
+                });
+            });
+        }
+        self.receiver_sync.start(ctx, retry);
+        if self.receiver_sync.busy() {
+            egui::TopBottomPanel::bottom("reading_mouse").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Reading mouse settings…");
+                });
+            });
+        }
+    }
+
     fn apply_current_configuration(&mut self) {
+        self.receiver_sync.use_local();
         let profile = self.config.profiles.active_profile();
         match ApplyBurst::build(
             &profile.sensor,
@@ -189,8 +234,10 @@ impl eframe::App for AttackSharkApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
+        self.sync_mouse_settings(ctx);
+        let reading = self.receiver_sync.busy();
         let mut trigger_apply = false;
-        let mut profile_switched = false;
+        let mut profile_change = ProfileChange::None;
         let logo_opt = self.ensure_logo(ctx).cloned();
 
         // Top Header Bar matching official software
@@ -249,6 +296,9 @@ impl eframe::App for AttackSharkApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(COLOR_BG_DARK))
             .show(ctx, |ui| {
+                if reading {
+                    ui.disable();
+                }
                 let total_w = ui.available_width();
                 let col_gap = 18.0;
                 let panel_w = 262.0; // Exact width of side panels
@@ -275,13 +325,15 @@ impl eframe::App for AttackSharkApp {
                                 );
 
                                 ui.add_space(8.0);
-                                self.profiles_panel.show(
+                                profile_change = self.profiles_panel.show(
                                     ui,
                                     &mut self.config.profiles,
                                     self.device.connection_type,
                                     self.device.battery_status,
-                                    &mut profile_switched,
                                 );
+                                if profile_change == ProfileChange::Apply {
+                                    self.dpi_panel.text_buffers.clear();
+                                }
                             });
 
                             ui.add_space(col_gap);
@@ -327,6 +379,9 @@ impl eframe::App for AttackSharkApp {
                     });
             });
 
+        if reading {
+            return;
+        }
         // Button Keybind / Macro Assignment Modals
         {
             let macros = &self.config.macros;
@@ -350,6 +405,7 @@ impl eframe::App for AttackSharkApp {
 
         if let Some((macro_idx, button)) = self.buttons_panel.pending_macro_upload.take() {
             if let Some(item) = self.config.macros.get(macro_idx) {
+                self.receiver_sync.use_local();
                 let buttons = &mut self.config.profiles.active_profile_mut().buttons;
                 match self.device.assign_macro(buttons, button, &item.to_device_macro()) {
                     Ok(()) => match self.config.save() {
@@ -362,10 +418,12 @@ impl eframe::App for AttackSharkApp {
             return;
         }
 
-        if profile_switched {
-            let _ = self.config.save();
-            self.apply_current_configuration();
-        } else if trigger_apply {
+        if profile_change != ProfileChange::None {
+            if let Err(e) = self.config.save() {
+                self.set_status(format!("Could not save profile: {e}"));
+            }
+        }
+        if profile_change == ProfileChange::Apply || trigger_apply {
             self.apply_current_configuration();
         }
     }

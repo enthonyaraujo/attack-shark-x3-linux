@@ -2,6 +2,7 @@
 
 pub mod manager;
 mod readback;
+pub(crate) mod sync;
 mod transport;
 
 pub use manager::{ConnectionType, DeviceManager};

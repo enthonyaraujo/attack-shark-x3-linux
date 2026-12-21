@@ -402,9 +402,26 @@ impl DeviceManager {
         self.battery_status
     }
 
-    /// Explicit diagnostic only. No apply, profile writes or permission changes.
+    pub(crate) fn wireless_path(&self) -> Option<&CStr> {
+        self.config_path.as_deref().filter(|_| self.connection_type == ConnectionType::Wireless24G)
+    }
+
+    /// Use a separate handle on the worker, scoped to the receiver that triggered the read.
+    pub(crate) fn read_receiver(path: &CStr) -> Result<super::MouseSettings> {
+        let mut manager = Self::new();
+        manager.refresh_connection();
+        anyhow::ensure!(manager.wireless_path() == Some(path), "Receiver changed before read");
+        manager.read_settings()
+    }
+
+    /// No apply, profile writes or permission changes.
     pub fn diagnose_readback(&mut self) -> Result<super::MouseSettings> {
         self.refresh_connection();
+        self.read_settings()
+    }
+
+    fn read_settings(&self) -> Result<super::MouseSettings> {
+        anyhow::ensure!(self.connection_type != ConnectionType::WiredUsb, "Readback requires the 2.4 GHz receiver with the cable disconnected");
         let dev = self.config_device.as_deref().ok_or_else(|| self.missing_config_error())?;
         super::readback::probe(dev, self.backend.as_ref())
     }
@@ -682,6 +699,44 @@ mod tests {
             [0xa0, 8, 59, 0, 1, 0, 0, 0],
         ]);
         assert_eq!(state.borrow().waits, [500, 100, 500, 500, 500, 500].map(Duration::from_millis));
+    }
+
+    #[test]
+    fn fa60_capture_yields_one_complete_snapshot() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("FA60");
+        let frames = [
+            vec![11, 10, 1, 0x10, 0, 0x83, 1, 1, 0, 0],
+            vec![6, 11, 1, 1, 254, 0, 0, 0, 0, 0, 0],
+            crate::device::readback::CAPTURED_DPI.to_vec(),
+            crate::device::readback::CAPTURED_POWER.to_vec(),
+            vec![
+                8, 61, 1, 2, 0, 0, 3, 0, 0, 4, 0, 0, 13, 0, 0, 60, 0, 0, 15, 0, 0,
+                6, 0, 0, 5, 0, 0, 60, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
+                1, 0, 0, 1, 0, 0, 1, 0, 0, 10, 0, 0, 9, 0, 0, 0, 194, 0, 0,
+            ],
+        ];
+        for frame in frames {
+            handle.reads.borrow_mut().extend([Ok(vec![0xa0, 1]), Ok(frame)]);
+        }
+        let settings = crate::device::readback::probe(&MockHandle(handle), &MockBackend(state)).unwrap();
+        assert_eq!(settings.polling_rate, PollingRate::Hz1000);
+        assert_eq!(settings.sensor.dpi_stages[settings.sensor.active_stage], 800);
+        assert_eq!(settings.power.key_debounce_ms, 8);
+        assert_eq!(settings.buttons, ButtonConfig::default());
+    }
+
+    #[test]
+    fn wired_device_never_receives_experimental_read_requests() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("wired");
+        state.borrow_mut().devices.push(dev_entry(PRODUCT_ID_WIRED, 2, CONFIG_USAGE_PAGE, "/dev/wired"));
+        state.borrow_mut().open_results.insert(CString::new("/dev/wired").unwrap(), vec![Ok(handle.clone())]);
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state)));
+        assert!(mgr.diagnose_readback().is_err());
+        assert_eq!(mgr.connection_type, ConnectionType::WiredUsb);
+        assert!(mgr.wireless_path().is_none());
+        assert!(handle.writes.borrow().is_empty());
     }
 
     #[test]

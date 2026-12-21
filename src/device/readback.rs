@@ -70,6 +70,10 @@ pub(super) fn probe(dev: &dyn HidHandle, backend: &dyn HidBackend) -> Result<Mou
     let poll = request::<{ LEN_REPORT_POLLING + 2 }>(dev, backend, REPORT_POLLING)?;
     ensure!(poll[4] == !poll[3], "Invalid polling complement");
     let polling_rate = PollingRate::from_wire_code(poll[3]).context("Unknown polling code")?;
+    ensure!(
+        build_polling_report(polling_rate)[3..] == poll[3..LEN_REPORT_POLLING],
+        "Unrecognized polling data"
+    );
     let dpi = request::<{ LEN_REPORT_SENSOR + 2 }>(dev, backend, REPORT_SENSOR)?;
     let sensor = decode_sensor(&dpi)?;
     let energy = request::<{ LEN_REPORT_POWER + 2 }>(dev, backend, REPORT_POWER)?;
@@ -106,10 +110,7 @@ fn decode_sensor(d: &[u8; LEN_REPORT_SENSOR + 2]) -> Result<SensorConfig> {
             .map(|i| raw_to_dpi(u16::from_le_bytes([d[8 + i], d[16 + i]])))
             .collect(),
         active_stage: usize::from(d[24] - 1),
-        colors: d[25..49]
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect(),
+        colors: d[25..49].as_chunks::<3>().0.to_vec(),
     };
     ensure!(
         build_sensor_report(&sensor)?[3..] == d[3..LEN_REPORT_SENSOR],
@@ -156,17 +157,24 @@ fn decode_buttons(d: &[u8; LEN_REPORT_BUTTONS + 2]) -> Result<ButtonConfig> {
 }
 
 #[cfg(test)]
+pub(super) const CAPTURED_DPI: [u8; 58] = [
+    4, 58, 1, 0, 0, 63, 0, 0, 15, 19, 47, 63, 99, 7, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 255, 0, 0, 0,
+    255, 0, 0, 0, 255, 255, 255, 0, 0, 255, 255, 255, 0, 255, 255, 64, 0, 255, 255, 255, 1, 14,
+    112, 0, 0, 0, 0, 0, 0,
+];
+
+#[cfg(test)]
+pub(super) const CAPTURED_POWER: [u8; 17] =
+    [5, 17, 1, 0, 3, 168, 0, 0, 255, 1, 4, 1, 175, 0, 0, 0, 0];
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::protocol::checksum::apply_checksum;
 
     #[test]
     fn decodes_fa60_capture_and_rejects_damaged_and_foreign_blocks() {
-        let mut dpi = [
-            4, 58, 1, 0, 0, 63, 0, 0, 15, 19, 47, 63, 99, 7, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 255,
-            0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 0, 255, 255, 255, 0, 255, 255, 64, 0, 255,
-            255, 255, 1, 14, 112, 0, 0, 0, 0, 0, 0,
-        ];
+        let mut dpi = CAPTURED_DPI;
         let sensor = decode_sensor(&dpi).unwrap();
         assert_eq!(sensor.dpi_stages, [800, 1000, 2400, 3200, 5000, 26000]);
         assert_eq!(sensor.active_stage, 0);
@@ -176,7 +184,7 @@ mod tests {
         apply_checksum(&mut dpi, CHECK_OFFSET_SENSOR);
         assert!(decode_sensor(&dpi).is_err());
 
-        let mut power = [5, 17, 1, 0, 3, 168, 0, 0, 255, 1, 4, 1, 175, 0, 0, 0, 0];
+        let mut power = CAPTURED_POWER;
         assert_eq!(
             decode_power(&power).unwrap(),
             PowerConfig {
