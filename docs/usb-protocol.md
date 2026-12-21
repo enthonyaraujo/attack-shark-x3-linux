@@ -97,6 +97,12 @@ rollback. Reapply the intended sequences explicitly after checking the device.
 | 26–125 | Pairs of delay and HID usage. Bits 0–6 hold 1–127 ticks of 10 ms each. Bit 7 marks release. |
 | 126–127 | Big-endian sum of bytes 0–125. |
 
+Each event uses its own delay if set, otherwise it inherits the macro's
+default. Modifiers use `E0`–`E7`. Mouse actions use `F1` (left), `F2` (right),
+`F3` (middle), `F4` (back) and `F5` (forward). The new mouse events and
+per-event delays have encoding tests. Their physical timing and effects
+still need checking on the X3.
+
 Each page starts with `09 <length> <id> <page>`. Pages 0, 1 and 2 carry
 60, 60 and 8 payload bytes respectively. All transfers use 64 bytes with
 zero padding. Wireless page 2 declares length `0C`. All other pages declare
@@ -140,7 +146,12 @@ never send configuration data or reopen the device.
 
 The app accepts a full snapshot only after checking each ID, returned length,
 profile 1, the `10xx` signature, polling complement, sensor indicator `01`,
-six enabled DPI stages, checksums and lossless re-encoding of settings.
+a six-stage DPI table with an enabled active stage, checksums and lossless
+re-encoding of settings. In report `0x04`, byte 5 selects the enabled stages
+using the low six bits (`0x3F` enables all six). Byte 24 selects the active
+stage, numbered from 1. Bytes 25–48 hold eight RGB triplets. The editor
+retains both extra colors when changing a six-stage table.
+
 Checksum offsets stay fixed. The app skips automatic readback over wired
 USB and does not fetch macro contents. A timeout leaves local settings
 available. Invalid data such as a bad checksum or an unknown firmware
@@ -172,7 +183,7 @@ replays the write. USB and `auto_connect = false` skip the check.
    X3 awake returned identical settings. Five took 3.02–3.13 s. One took
    10.05 s and recovered from a transport timeout and an empty power reply.
    The receiver can still time out even when the last battery report says awake.
-2. Open the app, verify the temporary mouse view and use **+** to copy the settings.
+2. Open the app, verify the temporary mouse view and use **Copy** to copy the settings.
    Check that the original saved profile is unchanged. Test a disconnect during a read.
 3. For a separate write test, record the original side-button action and use a button
    without a valuable stored macro. Upload one C tap at 50 ms in **Fixed count** mode.

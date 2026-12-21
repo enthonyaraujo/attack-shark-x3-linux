@@ -48,6 +48,53 @@ The wired and wireless page writers at `0x413625–0x4136BD` and
 static observations from this installer build. The [hardware checks](usb-protocol.md#7-hardware-verification)
 also confirmed playback over both wired USB and the 2.4 GHz receiver on the tested X3.
 
+The insertion handler at `0x40C980` assigns `F1`, `F2`, `F3`, `F5` and `F4`
+to left, right, middle, forward and back respectively. There is a timing
+difference worth testing. At `0x4144C9`, Windows ORs the tick count with
+`01` or `81`, which sets bit 0 even for an even tick count. It also has a
+separate path for long delays. Linux preserves the requested 10 ms ticks
+and sets bit 7 on release. The earlier playback checks covered repetition
+modes and counts. They did not measure timing or mouse-button events.
+
+### X3 button menu
+
+The addresses here refer to the extracted `X3.exe` with SHA-256
+`db7e366f06aa6b06e73cd3a76c7c4d02cf8927e0d9b80d6a838a179d4c52ab41`.
+The menu in `res/MS/MS_1/ms_1_menu.xml` contains 49 leaf entries after
+excluding explicitly hidden items. Labels come from `res/lan.xml`.
+Two entries open the shortcut and macro editors. For the other 47,
+the identifiers at `0x412590–0x4129CC` map to three-byte actions through
+the lookup at `0x4146A0` and the table at `0x41C4A8` (stride `0x14`).
+
+All 47 presets in [the Linux selector](../src/buttons/mod.rs) match the
+table. For example, Browser Favorites sends Ctrl+Shift+O, Screen Capture
+sends Shift+Win+S and Easy Aim (ID `16` hex) sends `10 00 03`. Older
+Linux profiles with `10 00 00` keep that value. This comparison covers
+menu entries and encoded actions. The running firmware, desktop and active
+application determine the actual effects.
+
+### X3 file exchange
+
+The file picker filters identify `.pro` and `.macro` as exchange formats.
+`pro.data` and `macro.data` are internal application stores. The
+[experimental converter](../src/config/exchange/windows.rs) interprets
+little-endian integers and null-terminated UTF-16LE names in fixed records.
+
+| Record | Evidence in X3.exe | Fields used by Linux |
+| --- | --- | --- |
+| Macro, 240 bytes | Write at `0x40C7A5`, read at `0x40C34E`, copy at `0x414CFF` | Name in 24 code units including the terminator, 32-bit repeat and event counts at `0x30` and `0x34`, up to 46 events at `0x38`. Playback mode belongs to the profile. |
+| Profile, 32,992 bytes | Write at `0x410318`, read at `0x414935`, defaults at `0x4155E0` | Name in 100 code units including the terminator, six stages, 18 button records starting at `0x9A0` with stride `0x4F8`. |
+| Sensor | `0x414016–0x414277` | DPI in units of 50 at `0x8C4`, stage enable flags at `0x904`, zero-based active stage at `0x934`, colors at `0x960`. |
+| Power and polling | `0x413DB1`, `0x41000B`, `0x413EBA` | Deep sleep in minutes at `0x92C`, sleep in half-minutes at `0x930`, polling index at `0x938`, debounce in units of 2 ms at `0x958`. |
+| Button | `0x412EE2–0x412F23`, `0x414CEB`, `0x414340` | Menu ID at +1, custom key and modifiers at +3 and +7. Macro mode at +`0x0C`, name at +`0x10`, repeat count at +`0x40`, 16-bit event count at +`0x44`, events at +`0x440`. |
+
+An event occupies four bytes. The first two encode usage and action
+(1 for press, 2 for release). The last two store the delay in milliseconds.
+Linux transfers only modeled fields and initializes the remaining bytes
+on export. Keep original files. Tests check local fixtures, round trips
+and malformed records. Verification in both directions with a running
+Windows X3 application and a directly attached mouse is still pending.
+
 ## 3. Discovered Hardware Targets
 
 - **Vendor ID**: `0x1D57` (Beken / Xenta)

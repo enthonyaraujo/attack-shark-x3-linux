@@ -4,7 +4,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.90+-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20(Wayland%20%2F%20X11)-blue.svg)]()
 
-A native, independent, and open-source **Rust** implementation for complete configuration of the **Attack Shark X3** mouse on Linux, without relying on Wine or proprietary Windows software.
+A native, independent, and open-source **Rust** implementation for configuring the **Attack Shark X3** mouse on Linux, without relying on Wine or proprietary Windows software.
 
 
 ![preview](docs/preview.png)
@@ -15,8 +15,8 @@ A native, independent, and open-source **Rust** implementation for complete conf
 
 - **DPI Configuration**:
   - DPI stages adjustment (50 to 26,000 DPI in steps of 50).
-  - Enable/disable and active stage selection.
-  - Individual RGB color indicators for each DPI level.
+  - Click the color swatch to edit a stage's RGB indicator. Use the checkbox to include it in DPI cycling and the dot to select it. Select another enabled stage before disabling the current one.
+  - Finish with **Save DPI** on a local profile or **Apply DPI** in the live mouse view.
 - **Performance and Sensor (PixArt PAW3395)**:
   - Polling rate: 125 Hz, 250 Hz, 500 Hz, and 1000 Hz.
     Applying settings over 2.4 GHz takes about 2.5 seconds to allow the receiver
@@ -32,18 +32,18 @@ A native, independent, and open-source **Rust** implementation for complete conf
   - Wireless battery level in 10% steps and sleep status via HID.
 - **Button Remapping**:
   - Individual configuration of the 5 physical buttons (Left Click, Right Click, Middle Click, Forward, and Back).
-  - Multimedia functions, web navigation, DPI cycling, and custom shortcuts (key combinations).
+  - The [49 menu options](docs/reverse-engineering.md#x3-button-menu) include 47 presets, a custom shortcut editor and macro assignment. Media, browser and application shortcuts depend on the desktop and active application. The Windows key maps to Super on Linux.
 - **Hardware Macros**:
   - In **Macro Manager**, select a button and choose **Fixed count** (1–255 runs), **Until a key is pressed**, or **While held**.
-  - Use **Assign & Upload** to send up to 25 keystrokes with a 10–1270 ms delay between events. Keep at least one left-click button.
+  - Record or insert keyboard and mouse actions. Use **Assign & Upload** to send up to 50 events (25 press/release pairs). Keep at least one left-click button.
   - New macros default to one run. Existing macros saved with `slot = 2` retain **While held**.
 - **Profiles and Persistence**:
   - Experimental **Mouse settings** view for compatible 2.4 GHz receivers. The app reads DPI, sensor options, power, polling rate and button assignments on connection.
-  - Select **+** in this view to save a separate local copy. Selecting, renaming, adding, deleting or resetting a saved profile only changes local data. Macro sequences remain local until uploaded.
+  - Select **Copy** in this view to save a separate local copy. Selecting, renaming, adding, deleting or resetting a saved profile only changes local data. Macro sequences remain local until uploaded.
   - Automatic persistence in `~/.config/attack-shark-x3/config.toml`.
 - **Native Graphical Interface**:
   - Built with `egui/eframe`, using X11 or XWayland in Wayland sessions (GNOME, KDE Plasma, XFCE, etc.).
-  - Faithful visual reproduction of the original DuiLib interface.
+  - **Mouse Attribute** opens system mouse settings on GNOME, KDE Plasma, Xfce, Cinnamon and MATE when the desktop's settings utility is installed.
 
 ---
 
@@ -61,12 +61,54 @@ deleting profiles. Give each duplicate a distinct `id` within its list,
 keeping the names and sequences. An empty sequence is a draft and cannot
 be uploaded.
 
+## Editing and recording macros
+
+![Macro Manager with a two-event sequence](docs/macro-manager.png)
+
+In **Macro Manager**, choose **+ Add** for an empty sequence. Select **Record**,
+keep the window focused and type the keys you want to record. Click inside
+the recording pad to include mouse buttons. Release the keys, then choose
+**Stop recording** to append the events. Esc, Cancel or loss of focus discards
+the unfinished recording. The editor only receives input delivered to its
+window. Insert modifiers manually if the desktop intercepts a shortcut or
+you need a specific left or right modifier.
+
+Choose recorded timing, the default delay or the 10 ms minimum before recording.
+Delays follow each event and use 10 ms steps from 10 to 1270 ms. Recording
+rounds and limits intervals to that range. The final event follows the default
+when recording delays. Edit any delay in the list or choose **Use default for
+all**. Select a row to move an event, insert another pair, replace a key or
+delete its pair. The editor rejects changes that would leave a key held down.
+
+## Importing and exporting
+
+Use **Import profile** or **Export profile** under **Profile**. Use **Import
+macro** or **Export macro** in **Macro Manager** for a single sequence.
+Choose a file or enter a full path. An import selects a new local copy.
+It leaves existing entries and the mouse untouched. Export requires a new
+filename. Review imported assignments and sequences before applying them.
+
+| Format | Contents and limits |
+| --- | --- |
+| `.toml` | Recommended for Linux transfers. One profile with its assigned sequences or one macro with all editor settings. The application's full `config.toml` is a separate format. |
+| `.pro` | Experimental Windows X3 profile with six DPI stages, even debounce values, supported actions and up to 46 events per assigned macro. |
+| `.macro` | Experimental Windows X3 sequence with up to 46 events. Standalone files use fixed count. Use a profile or TOML to keep continuous playback modes. |
+
+The Windows formats come from [static analysis of one X3 build](docs/reverse-engineering.md#x3-file-exchange).
+Tests use local fixtures. Exchange with the running Windows application still
+needs verification. Keep originals and backups. Internal Windows `.data`
+files are unsupported. Only supported settings are transferred. Delays that
+cannot be represented exactly are rejected. A profile with an unknown button
+code or missing macro sequence must be completed before export.
+
 ## Keeping different macros in each profile
 
 Select a local profile, open **Macro Manager**, choose a sequence and a button,
 then select **Save to profile**. This stores a copy on your computer without
 writing to the mouse. Editing or deleting the library entry leaves that copy
-intact. To update it, save the edited sequence to the same button again.
+intact. To edit a saved sequence, select its button and choose **Copy from
+profile**. This adds a separate library entry. Save it to the same button
+again to update the profile.
 
 The X3 shares each button's macro storage across profiles. **Apply profile…**
 restores the sequences saved in the selected profile. **Assign & Upload** from
