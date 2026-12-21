@@ -165,8 +165,10 @@ fn test_volume_actions_in_button_selector_and_report() {
 
 #[test]
 fn test_macro_upload_block_and_chunks() {
-    let mut m = DeviceMacro::default();
-    m.mode = attack_shark_x3::macros::PlaybackMode::WhileHeld;
+    let mut m = DeviceMacro {
+        mode: attack_shark_x3::macros::PlaybackMode::WhileHeld,
+        ..Default::default()
+    };
     // 7 taps of 'C' key (usage 0x06)
     for _ in 0..7 {
         m.events.push(MacroEvent::press(0x06));
@@ -306,8 +308,10 @@ fn test_side_buttons_keybind_and_macro_encoding() {
     assert_eq!(&macro_report[21..24], &[0x12, 0x00, 0x07]);
     assert!(verify_checksum(&macro_report, CHECK_OFFSET_BUTTONS));
 
-    let mut m = DeviceMacro::default();
-    m.mode = attack_shark_x3::macros::PlaybackMode::WhileHeld;
+    let mut m = DeviceMacro {
+        mode: attack_shark_x3::macros::PlaybackMode::WhileHeld,
+        ..Default::default()
+    };
     m.events.push(MacroEvent::press(0x26));
     m.events.push(MacroEvent::release(0x26));
     let (c0, c1, c2) = m.build_chunks_for_block(b4_slot).unwrap();
@@ -334,9 +338,11 @@ fn test_apply_burst_assembly() {
 #[test]
 fn macro_playback_is_independent_of_button_and_delay() {
     use attack_shark_x3::macros::{MacroItem, PlaybackMode};
-    let mut item = MacroItem::default();
-    item.repeat_count = 7;
-    item.delay_ms = 50;
+    let mut item = MacroItem {
+        repeat_count: 7,
+        delay_ms: 50,
+        ..Default::default()
+    };
     for (mode, code, count) in [
         (PlaybackMode::Fixed, 0, 7),
         (PlaybackMode::UntilKey, 1, 1),
@@ -389,5 +395,16 @@ fn repeating_macros_require_balanced_keys_and_fit_exactly_25_taps() {
     for invalid in [vec![tap[0]], vec![tap[1]], vec![tap[0], tap[0], tap[1]]] {
         m.events = invalid;
         assert!(m.build_block().is_err());
+    }
+}
+
+#[test]
+fn invalid_target_cannot_redirect_a_macro_to_a_reserved_button() {
+    let item = attack_shark_x3::macros::MacroItem::default().to_device_macro();
+    for target in [0, 4, 5, 6, 9, 255] {
+        assert!(item.build_chunks_for_block(target).is_err());
+    }
+    for target in [1, 2, 3, 7, 8] {
+        assert!(item.build_chunks_for_block(target).is_ok());
     }
 }
