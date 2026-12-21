@@ -14,6 +14,15 @@ fn main() -> Result<()> {
         )
         .init();
 
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--diagnose-readback")) {
+        let settings = attack_shark_x3::DeviceManager::new().diagnose_readback()?;
+        println!("Firmware signature 0x{:04X}, polling rate {} Hz", settings.firmware, settings.polling_rate as u16);
+        println!("Active DPI {}, stages {:?}", settings.sensor.dpi_stages[settings.sensor.active_stage], settings.sensor.dpi_stages);
+        println!("Sleep {} min, deep sleep {} min, debounce {} ms", settings.power.sleep_minutes, settings.power.deep_sleep_minutes, settings.power.key_debounce_ms);
+        println!("DPI, power and button checksums verified.");
+        return Ok(());
+    }
+
     info!("Starting Attack Shark X3 configuration tool v{}", env!("CARGO_PKG_VERSION"));
 
     let icon_data = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/icon.png")).ok();

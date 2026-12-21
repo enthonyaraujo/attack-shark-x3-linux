@@ -1,0 +1,200 @@
+//! Experimental Beken mailbox. Only request known reports, never send config payloads.
+use super::manager::{HidBackend, HidHandle};
+use crate::protocol::{buttons::*, checksum::verify_checksum, sensor::raw_to_dpi, *};
+use anyhow::{bail, ensure, Context, Result};
+use std::time::Duration;
+use tracing::debug;
+
+const MAILBOX: u8 = 0xa0;
+const VERSION: u8 = 0x0b;
+
+fn request<const N: usize>(
+    dev: &dyn HidHandle,
+    backend: &dyn HidBackend,
+    id: u8,
+) -> Result<[u8; N]> {
+    let query = [MAILBOX, id, N as u8 - 2, 0, 1, 0, 0, 0];
+    if let Err(error) = dev.send_feature_report(&query) {
+        // Some receivers stall the next SET after a successful GET. Only retry a read request.
+        debug!("Retrying 0xA0 request for 0x{id:02X} after {error}");
+        backend.wait(Duration::from_millis(500));
+        dev.send_feature_report(&query)
+            .with_context(|| format!("Requesting report 0x{id:02X} via 0xA0"))?;
+    }
+    let mut status = [0; 8];
+    for attempt in 0..10 {
+        backend.wait(Duration::from_millis(if attempt == 0 { 500 } else { 100 }));
+        status = [MAILBOX, 0, 0, 0, 0, 0, 0, 0];
+        let n = dev
+            .get_feature_report(&mut status)
+            .context("Reading 0xA0 status")?;
+        if n < 2 || status[..2] != [MAILBOX, 1] {
+            continue;
+        }
+        let mut frame = [0; N];
+        frame[0] = id;
+        let n = dev
+            .get_feature_report(&mut frame)
+            .with_context(|| format!("Reading feature 0x{id:02X}"))?;
+        debug!(
+            "Feature 0x{id:02X} ({n} bytes): {:02X?}",
+            &frame[..n.min(frame.len())]
+        );
+        ensure!(
+            n == N && frame[..3] == [id, N as u8, PROFILE_INDEX],
+            "Unexpected or short 0x{id:02X} reply ({n}/{N})"
+        );
+        return Ok(frame);
+    }
+    bail!("0xA0 not ready for 0x{id:02X} after 10 attempts (last status {status:02X?})")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MouseSettings {
+    pub firmware: u16,
+    pub polling_rate: PollingRate,
+    pub sensor: SensorConfig,
+    pub power: PowerConfig,
+    pub buttons: ButtonConfig,
+}
+
+pub(super) fn probe(dev: &dyn HidHandle, backend: &dyn HidBackend) -> Result<MouseSettings> {
+    // On the tested FA60 the answer includes the profile at byte 2 and
+    // two extra bytes in the transfer. Checksum positions do not move.
+    let version = request::<10>(dev, backend, VERSION)?;
+    let firmware = u16::from_be_bytes([version[3], version[4]]);
+    ensure!(
+        version[3] == 0x10,
+        "Unsupported firmware signature 0x{firmware:04X}"
+    );
+    let poll = request::<{ LEN_REPORT_POLLING + 2 }>(dev, backend, REPORT_POLLING)?;
+    ensure!(poll[4] == !poll[3], "Invalid polling complement");
+    let polling_rate = PollingRate::from_wire_code(poll[3]).context("Unknown polling code")?;
+    let dpi = request::<{ LEN_REPORT_SENSOR + 2 }>(dev, backend, REPORT_SENSOR)?;
+    let sensor = decode_sensor(&dpi)?;
+    let energy = request::<{ LEN_REPORT_POWER + 2 }>(dev, backend, REPORT_POWER)?;
+    let power = decode_power(&energy)?;
+    let mapping = request::<{ LEN_REPORT_BUTTONS + 2 }>(dev, backend, REPORT_BUTTONS)?;
+    let buttons = decode_buttons(&mapping)?;
+    Ok(MouseSettings {
+        firmware,
+        polling_rate,
+        sensor,
+        power,
+        buttons,
+    })
+}
+
+// Reject layouts we cannot write back losslessly. Other mice share the FA60 PID.
+fn decode_sensor(d: &[u8; LEN_REPORT_SENSOR + 2]) -> Result<SensorConfig> {
+    ensure!(verify_checksum(d, CHECK_OFFSET_SENSOR), "Bad DPI checksum");
+    ensure!(
+        d[49] == 1 && d[5] == 0x3f && (1..=6).contains(&d[24]),
+        "Unsupported X3 DPI layout"
+    );
+    let sensor = SensorConfig {
+        lod: if d[3] == 0 {
+            LiftOffDistance::OneMm
+        } else {
+            LiftOffDistance::TwoMm
+        },
+        ripple_control: d[4] != 0,
+        enabled_mask: Some(d[5]),
+        angle_snap: d[6] != 0,
+        motion_sync: d[7] != 0,
+        dpi_stages: (0..6)
+            .map(|i| raw_to_dpi(u16::from_le_bytes([d[8 + i], d[16 + i]])))
+            .collect(),
+        active_stage: usize::from(d[24] - 1),
+        colors: d[25..49]
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect(),
+    };
+    ensure!(
+        build_sensor_report(&sensor)?[3..] == d[3..LEN_REPORT_SENSOR],
+        "Unrecognized DPI data"
+    );
+    Ok(sensor)
+}
+
+fn decode_power(d: &[u8; LEN_REPORT_POWER + 2]) -> Result<PowerConfig> {
+    ensure!(verify_checksum(d, CHECK_OFFSET_POWER), "Bad power checksum");
+    let power = PowerConfig {
+        deep_sleep_minutes: (d[4] & 0xf0) | (d[5] >> 4),
+        sleep_minutes: f32::from(d[9]) / 2.0,
+        key_debounce_ms: d[10].checked_mul(2).context("Invalid debounce")?,
+    };
+    ensure!(
+        build_power_report(&power)?[3..] == d[3..LEN_REPORT_POWER],
+        "Unrecognized power data"
+    );
+    Ok(power)
+}
+
+fn decode_buttons(d: &[u8; LEN_REPORT_BUTTONS + 2]) -> Result<ButtonConfig> {
+    ensure!(
+        verify_checksum(d, CHECK_OFFSET_BUTTONS),
+        "Bad button checksum"
+    );
+    let action = |slot: usize| {
+        let i = 3 + slot * 3;
+        ButtonAction::from_bytes([d[i], d[i + 1], d[i + 2]])
+    };
+    let buttons = ButtonConfig {
+        button1_left: action(BTN_LEFT_SLOT),
+        button2_right: action(BTN_RIGHT_SLOT),
+        button3_middle: action(BTN_MIDDLE_SLOT),
+        button4_forward: action(BTN_FORWARD_SLOT),
+        button5_backward: action(BTN_BACKWARD_SLOT),
+    };
+    ensure!(
+        build_buttons_report(&buttons)?[3..] == d[3..LEN_REPORT_BUTTONS],
+        "Unrecognized button table"
+    );
+    Ok(buttons)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::checksum::apply_checksum;
+
+    #[test]
+    fn decodes_fa60_capture_and_rejects_damaged_and_foreign_blocks() {
+        let mut dpi = [
+            4, 58, 1, 0, 0, 63, 0, 0, 15, 19, 47, 63, 99, 7, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 255,
+            0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0, 0, 255, 255, 255, 0, 255, 255, 64, 0, 255,
+            255, 255, 1, 14, 112, 0, 0, 0, 0, 0, 0,
+        ];
+        let sensor = decode_sensor(&dpi).unwrap();
+        assert_eq!(sensor.dpi_stages, [800, 1000, 2400, 3200, 5000, 26000]);
+        assert_eq!(sensor.active_stage, 0);
+        assert_eq!(sensor.lod, LiftOffDistance::OneMm);
+        dpi[49] = 2;
+        assert!(decode_sensor(&dpi).is_err());
+        apply_checksum(&mut dpi, CHECK_OFFSET_SENSOR);
+        assert!(decode_sensor(&dpi).is_err());
+
+        let mut power = [5, 17, 1, 0, 3, 168, 0, 0, 255, 1, 4, 1, 175, 0, 0, 0, 0];
+        assert_eq!(
+            decode_power(&power).unwrap(),
+            PowerConfig {
+                sleep_minutes: 0.5,
+                deep_sleep_minutes: 10,
+                key_debounce_ms: 8,
+            }
+        );
+        power[10] = 255;
+        apply_checksum(&mut power, CHECK_OFFSET_POWER);
+        assert!(decode_power(&power).is_err());
+
+        let mut buttons = [0; LEN_REPORT_BUTTONS + 2];
+        buttons[..LEN_REPORT_BUTTONS]
+            .copy_from_slice(&build_buttons_report(&ButtonConfig::default()).unwrap());
+        buttons[1] += 2;
+        buttons[12] = 0x42;
+        apply_checksum(&mut buttons, CHECK_OFFSET_BUTTONS);
+        assert!(decode_buttons(&buttons).is_err());
+    }
+}

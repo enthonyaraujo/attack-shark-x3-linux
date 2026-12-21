@@ -52,6 +52,7 @@ pub(crate) struct OpenDeviceError {
 
 pub(crate) trait HidHandle {
     fn send_feature_report(&self, report: &[u8]) -> Result<()>;
+    fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize>;
     fn read_timeout(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize>;
     fn set_blocking_mode(&self, blocking: bool) -> Result<()>;
 }
@@ -69,6 +70,10 @@ struct SystemHidHandle(hidapi::HidDevice);
 impl HidHandle for SystemHidHandle {
     fn send_feature_report(&self, report: &[u8]) -> Result<()> {
         self.0.send_feature_report(report).map_err(Into::into)
+    }
+
+    fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+        self.0.get_feature_report(buf).map_err(Into::into)
     }
 
     fn read_timeout(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize> {
@@ -397,6 +402,13 @@ impl DeviceManager {
         self.battery_status
     }
 
+    /// Explicit diagnostic only. No apply, profile writes or permission changes.
+    pub fn diagnose_readback(&mut self) -> Result<super::MouseSettings> {
+        self.refresh_connection();
+        let dev = self.config_device.as_deref().ok_or_else(|| self.missing_config_error())?;
+        super::readback::probe(dev, self.backend.as_ref())
+    }
+
     /// Send full configuration burst to mouse
     pub fn send_burst(&mut self, burst: &ApplyBurst) -> Result<()> {
         let was_open = self.config_device.is_some();
@@ -585,6 +597,15 @@ mod tests {
             Ok(())
         }
 
+        fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+            let id = buf[0];
+            let n = self.read_timeout(buf, 0)?;
+            if n > 0 {
+                assert_eq!(buf[0], id);
+            }
+            Ok(n)
+        }
+
         fn read_timeout(&self, buf: &mut [u8], _timeout_ms: i32) -> Result<usize> {
             if !*self.0.alive.borrow() {
                 return Err(anyhow!("hid_read_timeout: unexpected poll error (device disconnected)"));
@@ -643,6 +664,63 @@ mod tests {
             interface_number: iface,
             usage_page,
             path: CString::new(path).unwrap(),
+        }
+    }
+
+    #[test]
+    fn readback_asks_for_version_before_polling_and_never_applies_settings() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("receiver");
+        state.borrow_mut().devices.push(dev_entry(PRODUCT_ID_24G, 2, CONFIG_USAGE_PAGE, "/dev/test"));
+        state.borrow_mut().open_results.insert(CString::new("/dev/test").unwrap(), vec![Ok(handle.clone())]);
+        let burst = sample_burst();
+        let mut replies = handle.reads.borrow_mut();
+        replies.push(Ok(vec![0xa0, 0]));
+        replies.push(Ok(vec![0xa0, 1]));
+        replies.push(Ok(vec![11, 10, 1, 0x10, 0, 0x83, 1, 1, 0, 0]));
+        for report in [burst.polling.as_slice(), &burst.sensor, &burst.power, &burst.buttons] {
+            let mut frame = report.to_vec();
+            frame[1] += 2;
+            frame.extend([0, 0]);
+            replies.push(Ok(vec![0xa0, 1]));
+            replies.push(Ok(frame));
+        }
+        drop(replies);
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state.clone())));
+        let settings = mgr.diagnose_readback().unwrap();
+        assert_eq!((settings.firmware, settings.polling_rate), (0x1000, PollingRate::Hz500));
+        assert_eq!(settings.sensor, SensorConfig::default());
+        assert_eq!(settings.power, PowerConfig::default());
+        assert_eq!(settings.buttons, ButtonConfig::default());
+        assert_eq!(*handle.writes.borrow(), [
+            [0xa0, 11, 8, 0, 1, 0, 0, 0],
+            [0xa0, 6, 9, 0, 1, 0, 0, 0],
+            [0xa0, 4, 56, 0, 1, 0, 0, 0],
+            [0xa0, 5, 15, 0, 1, 0, 0, 0],
+            [0xa0, 8, 59, 0, 1, 0, 0, 0],
+        ]);
+        assert_eq!(state.borrow().waits, [500, 100, 500, 500, 500, 500].map(Duration::from_millis));
+    }
+
+    #[test]
+    fn readback_stops_on_timeout_short_or_unknown_firmware_and_bad_polling() {
+        for reads in [
+            vec![],
+            vec![vec![0xa0, 1], vec![11, 10, 1, 0x10]],
+            vec![vec![0xa0, 1], vec![11, 10, 1, 0x20, 0, 0, 0, 0, 0, 0]],
+            vec![vec![0xa0, 1], vec![11, 10, 1, 0x10, 0, 0, 0, 0, 0, 0],
+                 vec![0xa0, 1], vec![6, 11, 1, 1, 0xfd, 0, 0, 0, 0, 0, 0]],
+        ] {
+            let state = Rc::new(RefCell::new(SharedMockState::default()));
+            let handle = MockHandleState::new("receiver");
+            let expected = if reads.len() == 4 { 2 } else { 1 };
+            let timeout = reads.is_empty();
+            handle.reads.borrow_mut().extend(reads.into_iter().map(Ok));
+            assert!(crate::device::readback::probe(&MockHandle(handle.clone()), &MockBackend(state.clone())).is_err());
+            assert_eq!(handle.writes.borrow().len(), expected);
+            if timeout {
+                assert_eq!(state.borrow().waits.len(), 10);
+            }
         }
     }
 
