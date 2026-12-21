@@ -166,7 +166,7 @@ fn test_volume_actions_in_button_selector_and_report() {
 #[test]
 fn test_macro_upload_block_and_chunks() {
     let mut m = DeviceMacro::default();
-    m.slot = 2;
+    m.mode = attack_shark_x3::macros::PlaybackMode::WhileHeld;
     // 7 taps of 'C' key (usage 0x06)
     for _ in 0..7 {
         m.events.push(MacroEvent::press(0x06));
@@ -175,7 +175,7 @@ fn test_macro_upload_block_and_chunks() {
 
     let block = m.build_block().unwrap();
     assert_eq!(block.len(), 128);
-    assert_eq!(block[0], 2); // Slot 2
+    assert_eq!(block[0], 2); // While held
     assert_eq!(block[4], 0x01);
     assert_eq!(block[25], 14); // 14 events
 
@@ -186,7 +186,7 @@ fn test_macro_upload_block_and_chunks() {
     assert_eq!(block[28], 0x81);
     assert_eq!(block[29], 0x06);
 
-    // Checksum verified: 2 (slot) + 0x01 + 0x0E + 7 * (0x01 + 0x06 + 0x81 + 0x06) = 0x03F3
+    // Checksum verified: 2 (mode) + 0x01 + 0x0E + 7 * (0x01 + 0x06 + 0x81 + 0x06) = 0x03F3
     assert_eq!(block[126], 0x03);
     assert_eq!(block[127], 0xF3);
     assert!(verify_macro_checksum(&block));
@@ -307,7 +307,7 @@ fn test_side_buttons_keybind_and_macro_encoding() {
     assert!(verify_checksum(&macro_report, CHECK_OFFSET_BUTTONS));
 
     let mut m = DeviceMacro::default();
-    m.slot = 2;
+    m.mode = attack_shark_x3::macros::PlaybackMode::WhileHeld;
     m.events.push(MacroEvent::press(0x26));
     m.events.push(MacroEvent::release(0x26));
     let (c0, c1, c2) = m.build_chunks_for_block(b4_slot).unwrap();
@@ -329,4 +329,51 @@ fn test_apply_burst_assembly() {
     assert_eq!(burst.power[0], REPORT_POWER);
     assert_eq!(burst.polling[0], REPORT_POLLING);
     assert_eq!(burst.buttons[0], REPORT_BUTTONS);
+}
+
+#[test]
+fn macro_playback_is_independent_of_button_and_delay() {
+    use attack_shark_x3::macros::{MacroItem, PlaybackMode};
+    let mut item = MacroItem::default();
+    item.repeat_count = 7;
+    item.delay_ms = 50;
+    for (mode, code, count) in [
+        (PlaybackMode::Fixed, 0, 7),
+        (PlaybackMode::UntilKey, 1, 1),
+        (PlaybackMode::WhileHeld, 2, 1),
+    ] {
+        item.mode = mode;
+        let m = item.to_device_macro();
+        let block = m.build_block().unwrap();
+        assert_eq!([block[0], block[4]], [code, count]);
+        assert_eq!(&block[25..30], &[2, 5, 6, 0x85, 6]);
+        assert!(verify_macro_checksum(&block));
+        for button in [7, 8] {
+            let (first, _, _) = m.build_chunks_for_block(button).unwrap();
+            assert_eq!(&first[..5], &[9, 64, button, 0, code]);
+        }
+    }
+}
+
+#[test]
+fn legacy_macro_keeps_hold_mode_and_new_macros_play_once() {
+    use attack_shark_x3::macros::{MacroItem, PlaybackMode};
+    let old: MacroItem = toml::from_str("id='m'\nname='Old'\nslot=2\ndelay_ms=10\nevents=[]").unwrap();
+    assert_eq!(old.mode, PlaybackMode::WhileHeld);
+    assert_eq!(old.repeat_count, 1);
+    let mut m = MacroItem::default();
+    assert_eq!(m.mode, PlaybackMode::Fixed);
+    assert_eq!(m.repeat_count, 1);
+    m.repeat_count = 255;
+    m.delay_ms = 1270;
+    let saved: MacroItem = toml::from_str(&toml::to_string(&m).unwrap()).unwrap();
+    let block = saved.to_device_macro().build_block().unwrap();
+    assert_eq!([block[0], block[4], block[26], block[28]], [0, 255, 127, 255]);
+    m.repeat_count = 0;
+    assert!(m.to_device_macro().build_block().is_err());
+    m.repeat_count = 1;
+    for invalid in [0, 11, 1280, u32::MAX] {
+        m.delay_ms = invalid;
+        assert!(m.to_device_macro().build_block().is_err());
+    }
 }

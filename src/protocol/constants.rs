@@ -37,8 +37,6 @@ pub const MACRO_BLOCK_LEN: usize = 128;
 pub const MACRO_CHUNK_LEN: usize = 64;
 pub const MACRO_FINAL_CHUNK_LEN: usize = 12;
 pub const MACRO_BLOCK_ID: u8 = 0x08;
-/// Dedicated firmware playback slot (slot 0 is ignored by firmware)
-pub const DEFAULT_MACRO_SLOT: u8 = 0x02;
 
 /// Checksum field byte offsets inside config packets
 pub const CHECK_OFFSET_SENSOR: usize = 50;

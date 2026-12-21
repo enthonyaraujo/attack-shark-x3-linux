@@ -539,8 +539,8 @@ impl DeviceManager {
         self.backend.wait(chunk_delay);
 
         info!(
-            "Macro '{}' successfully uploaded to button block {} (mode/slot {})",
-            dev_macro.name, button_block_id, dev_macro.slot
+            "Macro '{}' successfully uploaded to button block {} ({:?})",
+            dev_macro.name, button_block_id, dev_macro.mode
         );
         Ok(())
     }
@@ -938,10 +938,7 @@ mod tests {
         assert_eq!(mgr.refresh_connection(), ConnectionType::Wireless24G);
         old_handle.disconnect();
 
-        let mut dev_macro = DeviceMacro {
-            slot: 2,
-            ..Default::default()
-        };
+        let mut dev_macro = DeviceMacro::default();
         dev_macro.events.push(MacroEvent::press(0x06));
         dev_macro.events.push(MacroEvent::release(0x06));
 

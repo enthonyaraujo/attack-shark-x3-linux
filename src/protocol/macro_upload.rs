@@ -13,24 +13,65 @@ pub struct MacroEvent {
 
 impl MacroEvent {
     pub fn press(hid_usage: u8) -> Self {
-        Self { is_release: false, hid_usage }
+        Self {
+            is_release: false,
+            hid_usage,
+        }
     }
 
     pub fn release(hid_usage: u8) -> Self {
-        Self { is_release: true, hid_usage }
+        Self {
+            is_release: true,
+            hid_usage,
+        }
     }
 
-    pub fn to_bytes(&self) -> [u8; 2] {
-        let flag = if self.is_release { 0x81 } else { 0x01 };
+    fn to_bytes(self, ticks: u8) -> [u8; 2] {
+        let flag = if self.is_release { 0x80 | ticks } else { ticks };
         [flag, self.hid_usage]
     }
+}
+
+/// First byte of the macro payload, independent of the target in the page header.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "u8", into = "u8")]
+#[repr(u8)]
+pub enum PlaybackMode {
+    #[default]
+    Fixed = 0,
+    UntilKey = 1,
+    WhileHeld = 2,
+}
+
+impl From<u8> for PlaybackMode {
+    fn from(value: u8) -> Self {
+        match value {
+            1 => Self::UntilKey,
+            2 => Self::WhileHeld,
+            _ => Self::Fixed,
+        }
+    }
+}
+
+impl From<PlaybackMode> for u8 {
+    fn from(value: PlaybackMode) -> Self {
+        value as u8
+    }
+}
+
+pub(crate) fn one_repeat() -> u8 {
+    1
 }
 
 /// A complete hardware macro ready for device upload
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceMacro {
     pub name: String,
-    pub slot: u8,
+    #[serde(alias = "slot", default)]
+    pub mode: PlaybackMode,
+    #[serde(default = "one_repeat")]
+    pub repeat_count: u8,
+    pub delay_ms: u32,
     pub events: Vec<MacroEvent>,
 }
 
@@ -38,7 +79,9 @@ impl Default for DeviceMacro {
     fn default() -> Self {
         Self {
             name: "Default Macro".into(),
-            slot: DEFAULT_MACRO_SLOT,
+            mode: PlaybackMode::Fixed,
+            repeat_count: 1,
+            delay_ms: 10,
             events: Vec::new(),
         }
     }
@@ -51,22 +94,34 @@ impl DeviceMacro {
     /// Build the 128-byte block
     pub fn build_block(&self) -> Result<[u8; MACRO_BLOCK_LEN]> {
         if self.events.len() > Self::MAX_EVENTS {
-            bail!("Macro exceeds maximum event capacity ({} > {})", self.events.len(), Self::MAX_EVENTS);
+            bail!(
+                "Macro exceeds maximum event capacity ({} > {})",
+                self.events.len(),
+                Self::MAX_EVENTS
+            );
         }
-        if self.slot == 0 {
-            bail!("Macro slot 0 is rejected by firmware (use slot 2)");
+        if self.events.is_empty() {
+            bail!("Add a keystroke before uploading a macro");
         }
-
+        if self.mode == PlaybackMode::Fixed && self.repeat_count == 0 {
+            bail!("Repeat count must be between 1 and 255");
+        }
+        if !(10..=1270).contains(&self.delay_ms) || !self.delay_ms.is_multiple_of(10) {
+            bail!("Event delay must be 10 to 1270 ms in 10 ms steps");
+        }
+        let ticks = (self.delay_ms / 10) as u8;
         let mut block = [0u8; MACRO_BLOCK_LEN];
-        block[0] = self.slot;
-        // bytes 1..4: zero
-        block[4] = 0x01; // constant in all captures
-        // bytes 5..25: zero
+        block[0] = self.mode as u8;
+        block[4] = if self.mode == PlaybackMode::Fixed {
+            self.repeat_count
+        } else {
+            1
+        };
         block[25] = self.events.len() as u8;
 
         for (i, event) in self.events.iter().enumerate() {
             let offset = 26 + i * 2;
-            let bytes = event.to_bytes();
+            let bytes = event.to_bytes(ticks);
             block[offset] = bytes[0];
             block[offset + 1] = bytes[1];
         }
@@ -86,8 +141,8 @@ impl DeviceMacro {
     /// Split the 128-byte block into 3 chunks of Report 0x09 targeting a specific
     /// 1-based button macro slot (`block_id`: Left=1, Right=2, Middle=3, Forward=7, Backward=8).
     pub fn build_chunks_for_block(&self, block_id: u8) -> Result<([u8; 64], [u8; 64], [u8; 12])> {
-        if block_id == 0 {
-            bail!("Macro target button block ID must be >= 1");
+        if !matches!(block_id, 1..=3 | 7 | 8) {
+            bail!("Invalid target button block ID");
         }
         let block = self.build_block()?;
 
