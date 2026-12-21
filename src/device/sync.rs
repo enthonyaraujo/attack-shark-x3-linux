@@ -112,3 +112,30 @@ mod tests {
         assert!(!sync.requested);
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an awake physical X3 and its 2.4 GHz receiver"]
+fn read_wireless_snapshot_with_gui_handles_open() {
+    let mut manager = DeviceManager::new();
+    manager.refresh_connection();
+    let path = manager.wireless_path().expect("Connect the X3 receiver");
+    let mut sync = ReceiverSync::default();
+    let ctx = eframe::egui::Context::default();
+    assert!(sync.observe(Some(path), false));
+    sync.start(&ctx, false);
+    assert!(sync.busy());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if let Some(result) = sync.poll() {
+            let settings = result.unwrap();
+            assert_eq!(settings.sensor.dpi_stages.len(), 6);
+            assert!(!sync.busy());
+            sync.start(&ctx, false);
+            assert!(!sync.busy(), "must not read again on every frame");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "Read timed out");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}

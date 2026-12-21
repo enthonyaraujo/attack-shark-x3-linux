@@ -121,6 +121,9 @@ available. The app can retry after wake or via **Read mouse**.
 
 1. With the receiver attached and the X3 awake, run `cargo run --locked -- --diagnose-readback`.
    Compare the printed values with the GUI and the polling rate measured during continuous movement.
+   To exercise the background reader with the main HID handles open, close the GUI and run
+   `cargo test --locked --lib read_wireless_snapshot_with_gui_handles_open -- --ignored`.
+   This read-only test passed on the FA60 receiver with the mouse awake.
 2. Open the app, verify the temporary mouse view and use **+** to copy the settings.
    Check that the original saved profile is unchanged. Test a disconnect during a read.
 3. For a separate write test, record the original side-button action and use a button
