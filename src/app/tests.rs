@@ -47,6 +47,12 @@ fn renaming_a_profile_is_local_and_preserves_the_dpi_draft() {
     let ctx = egui::Context::default();
     edit_second_dpi(&mut app, &ctx);
     let draft = app.dpi_panel.text_buffers.clone();
+    click(&mut app, &ctx, "Rename");
+    assert!(app.profiles_panel.editing_name.is_some());
+    frame(&mut app, &ctx, vec![key_pressed(egui::Key::Escape)]);
+    assert!(app.profiles_panel.editing_name.is_none());
+    assert!(!app.save_pending);
+    click(&mut app, &ctx, "Rename");
     app.profiles_panel.editing_name = Some("Office".into());
     frame(&mut app, &ctx, vec![key_pressed(egui::Key::Enter)]);
     assert_eq!(app.config.profiles.active_profile().name, "Office");
@@ -273,7 +279,7 @@ fn cancelling_reset_keeps_the_live_snapshot() {
     let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
     show_mouse(&mut app);
     let ctx = egui::Context::default();
-    click(&mut app, &ctx, "↺");
+    click(&mut app, &ctx, "Reset");
     assert!(matches!(app.confirmation, Some(WriteRequest::ResetMouse)));
     click(&mut app, &ctx, "Cancel");
     assert!(app.confirmation.is_none());
@@ -282,7 +288,7 @@ fn cancelling_reset_keeps_the_live_snapshot() {
         1000
     );
     assert!(handle.writes.borrow().is_empty());
-    click(&mut app, &ctx, "↺");
+    click(&mut app, &ctx, "Reset");
     click(&mut app, &ctx, "Reset mouse");
     assert_eq!(
         app.config.profiles.active_profile().sensor.dpi_stages[1],
@@ -297,7 +303,7 @@ fn sleep_cancels_pending_writes_and_blocks_live_changes() {
     show_mouse(&mut app);
     app.perf_panel.expanded_polling = true;
     let ctx = egui::Context::default();
-    click(&mut app, &ctx, "↺");
+    click(&mut app, &ctx, "Reset");
     assert!(app.confirmation.is_some());
     app.device.battery_status = crate::protocol::BatteryStatus::parse(&[3, 16, 64, 0, 8]);
     frame(&mut app, &ctx, vec![]);
@@ -315,18 +321,18 @@ fn copying_and_resetting_a_local_profile_never_writes_to_the_mouse() {
     let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
     show_mouse(&mut app);
     let ctx = egui::Context::default();
-    click(&mut app, &ctx, "+");
+    click(&mut app, &ctx, "Copy");
     assert!(app.config.profiles.mouse.is_none());
     assert_eq!(
         app.config.profiles.active_profile().sensor.dpi_stages[1],
         1000
     );
-    click(&mut app, &ctx, "↺");
+    click(&mut app, &ctx, "Reset");
     assert_eq!(
         app.config.profiles.active_profile().sensor.dpi_stages[1],
         1600
     );
-    click(&mut app, &ctx, "🗑");
+    click(&mut app, &ctx, "Delete");
     assert_eq!(app.config.profiles.profiles.len(), 2);
     assert!(app.confirmation.is_none());
     assert!(handle.writes.borrow().is_empty());
@@ -612,7 +618,7 @@ fn unresolved_local_mappings_block_all_writes_until_explicitly_bound() {
     let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
     show_mouse(&mut app);
     let ctx = egui::Context::default();
-    click(&mut app, &ctx, "+");
+    click(&mut app, &ctx, "Copy");
     app.config.validate().unwrap();
     click(&mut app, &ctx, "Apply profile…");
     click(&mut app, &ctx, "Replace settings");
@@ -871,5 +877,50 @@ fn macro_file_dialog_preserves_the_library_on_cancel_or_invalid_input() {
     assert_eq!(app.config.macros.len(), 2);
     assert_eq!(app.macro_dialog.selected_macro_idx, 1);
     assert!(app.save_pending);
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn profile_controls_fit_the_minimum_window_with_the_application_font() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(960., 680.));
+    let mut visible = Vec::new();
+    for _ in 0..4 {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.show_settings(ctx),
+        );
+        visible.clear();
+        for clipped in output.shapes {
+            if let egui::Shape::Text(text) = clipped.shape {
+                let bounds = text.visual_bounding_rect();
+                if clipped.clip_rect.intersect(screen).contains_rect(bounds)
+                    && text.galley.rows.len() == 1
+                {
+                    visible.push(text.galley.text().to_owned());
+                }
+            }
+        }
+    }
+    for label in [
+        "Add",
+        "Delete",
+        "Rename",
+        "Reset",
+        "Import profile",
+        "Export profile",
+        "Save DPI",
+        "Macro Manager",
+    ] {
+        assert!(
+            visible.iter().any(|s| s == label),
+            "{label} is wrapped or clipped"
+        );
+    }
     assert!(handle.writes.borrow().is_empty());
 }

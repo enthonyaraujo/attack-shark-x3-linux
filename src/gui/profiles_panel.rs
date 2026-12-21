@@ -87,6 +87,13 @@ impl ProfilesPanel {
 
                                         let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
                                         if is_active {
+                                            // Reveal a new or imported profile once, then allow free scrolling.
+                                            let id = ui.id().with("selected_profile");
+                                            let selected = &profiles.profiles[i].id;
+                                            if ui.data(|d| d.get_temp::<String>(id)).as_ref() != Some(selected) {
+                                                ui.scroll_to_rect(rect, None);
+                                                ui.data_mut(|d| d.insert_temp(id, selected.clone()));
+                                            }
                                             // Red border and subtle dark red gradient fill matching button_2.png
                                             painter.rect_filled(
                                                 rect,
@@ -119,11 +126,12 @@ impl ProfilesPanel {
                         let total_w = ui.available_width();
                         let btn_w = ((total_w - 12.0) / 4.0).floor();
 
-                        let make_btn = |ui: &mut egui::Ui, icon: &str, tooltip: &str| -> egui::Response {
+                        ui.spacing_mut().button_padding.x = 4.0;
+                        let make_btn = |ui: &mut egui::Ui, label: &str, tooltip: &str| -> egui::Response {
                             ui.add_sized(
                                 Vec2::new(btn_w, 22.0),
                                 egui::Button::new(
-                                    egui::RichText::new(icon)
+                                    egui::RichText::new(label)
                                         .size(11.0)
                                         .color(COLOR_TEXT_PRIMARY),
                                 )
@@ -136,7 +144,7 @@ impl ProfilesPanel {
                         // 1. Add
                         let live = profiles.mouse.is_some();
                         let add_tip = if live { "Copy mouse settings to a new profile" } else { "Add new profile" };
-                        if make_btn(ui, "+", add_tip).clicked() {
+                        if make_btn(ui, if live { "Copy" } else { "Add" }, add_tip).clicked() {
                             let count = profiles.profiles.len() + 1;
                             profiles.add_profile(format!("Profile{}", count));
                             self.editing_name = None;
@@ -145,7 +153,9 @@ impl ProfilesPanel {
 
                         ui.add_enabled_ui(!live, |ui| {
                             // 2. Delete
-                            if make_btn(ui, "🗑", "Delete active profile").clicked()
+                            if ui.add_enabled_ui(profiles.profiles.len() > 1, |ui| {
+                                make_btn(ui, "Delete", "Delete active profile")
+                            }).inner.clicked()
                                 && profiles.delete_profile(profiles.active_index)
                             {
                                 self.editing_name = None;
@@ -153,14 +163,15 @@ impl ProfilesPanel {
                             }
 
                             // 3. Rename
-                            if make_btn(ui, "✎", "Rename profile").clicked() {
+                            if make_btn(ui, "Rename", "Rename profile").clicked() {
                                 let cur_name = profiles.active_profile().name.clone();
                                 self.editing_name = Some(cur_name);
                             }
                         });
 
                         // 4. Reset
-                        if make_btn(ui, "↺", "Reset active profile to defaults").clicked() {
+                        let reset_tip = if live { "Reset mouse to defaults" } else { "Reset active profile to defaults" };
+                        if make_btn(ui, "Reset", reset_tip).clicked() {
                             self.editing_name = None;
                             if live {
                                 change = ProfileChange::ResetMouse;
@@ -185,12 +196,16 @@ impl ProfilesPanel {
                     if let Some(mut edit_name) = self.editing_name.take() {
                         ui.horizontal(|ui| {
                             let r = ui.text_edit_singleline(&mut edit_name);
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                return;
+                            }
                             if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 if !edit_name.trim().is_empty() {
                                     profiles.active_profile_mut().name = edit_name.trim().to_string();
                                     change = ProfileChange::Renamed;
                                 }
                             } else {
+                                r.request_focus();
                                 self.editing_name = Some(edit_name);
                             }
                         });
