@@ -246,6 +246,7 @@ impl DeviceManager {
         self.status_device = None;
         self.status_path = None;
         self.active_pid = None;
+        self.battery_status = None;
     }
 
     fn missing_config_error(&self) -> anyhow::Error {
@@ -290,7 +291,6 @@ impl DeviceManager {
 
         let Some(target) = select_target(&devices) else {
             self.reset_handles();
-            self.battery_status = None;
             self.last_error = None;
             self.connection_type = ConnectionType::Disconnected;
             return self.connection_type;
@@ -611,6 +611,8 @@ pub(crate) mod tests {
         alive: RefCell<bool>,
         pub(crate) writes: RefCell<Vec<Vec<u8>>>,
         reads: RefCell<Vec<Result<Vec<u8>>>>,
+        send_errors: RefCell<Vec<anyhow::Error>>,
+        feature_ids: RefCell<Vec<u8>>,
     }
 
     impl MockHandleState {
@@ -620,6 +622,8 @@ pub(crate) mod tests {
                 alive: RefCell::new(true),
                 writes: RefCell::new(Vec::new()),
                 reads: RefCell::new(Vec::new()),
+                send_errors: RefCell::default(),
+                feature_ids: RefCell::default(),
             })
         }
 
@@ -636,16 +640,15 @@ pub(crate) mod tests {
                 return Err(anyhow!("ioctl(SFEATURE): No such device ({})", self.0.label));
             }
             self.0.writes.borrow_mut().push(report.to_vec());
+            if let Some(error) = self.0.send_errors.borrow_mut().pop() {
+                return Err(error);
+            }
             Ok(())
         }
 
         fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
-            let id = buf[0];
-            let n = self.read_timeout(buf, 0)?;
-            if n > 0 {
-                assert_eq!(buf[0], id);
-            }
-            Ok(n)
+            self.0.feature_ids.borrow_mut().push(buf[0]);
+            self.read_timeout(buf, 0)
         }
 
         fn read_timeout(&self, buf: &mut [u8], _timeout_ms: i32) -> Result<usize> {
@@ -724,15 +727,9 @@ pub(crate) mod tests {
         (manager, handle)
     }
 
-    #[test]
-    fn readback_asks_for_version_before_polling_and_never_applies_settings() {
-        let state = Rc::new(RefCell::new(SharedMockState::default()));
-        let handle = MockHandleState::new("receiver");
-        state.borrow_mut().devices.push(dev_entry(PRODUCT_ID_24G, 2, CONFIG_USAGE_PAGE, "/dev/test"));
-        state.borrow_mut().open_results.insert(CString::new("/dev/test").unwrap(), vec![Ok(handle.clone())]);
+    fn queue_snapshot(handle: &MockHandleState) {
         let burst = sample_burst();
         let mut replies = handle.reads.borrow_mut();
-        replies.push(Ok(vec![0xa0, 0]));
         replies.push(Ok(vec![0xa0, 1]));
         replies.push(Ok(vec![11, 10, 1, 0x10, 0, 0x83, 1, 1, 0, 0]));
         for report in [burst.polling.as_slice(), &burst.sensor, &burst.power, &burst.buttons] {
@@ -742,7 +739,109 @@ pub(crate) mod tests {
             replies.push(Ok(vec![0xa0, 1]));
             replies.push(Ok(frame));
         }
+    }
+
+    #[test]
+    fn readback_polls_again_before_resending_after_stale_or_short_data() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        queue_snapshot(&handle);
+        let mut replies = handle.reads.borrow_mut();
+        replies.splice(2..2, [Ok(vec![0xa0, 1]), Ok(vec![0, 0])]);
+        replies.splice(
+            0..0,
+            [Ok(vec![0xa0, 1]), Ok(vec![6, 11, 1, 1, 254, 0, 0, 0, 0, 0])],
+        );
         drop(replies);
+        assert_eq!(mgr.read_settings().unwrap().firmware, 0x1000);
+        let writes = handle.writes.borrow();
+        assert!(writes.iter().all(|query| query[0] == 0xa0));
+        assert_eq!(
+            writes.iter().map(|q| q[1]).collect::<Vec<_>>(),
+            [11, 6, 4, 5, 8]
+        );
+    }
+
+    #[test]
+    fn readback_recovers_from_stalls_and_late_status() {
+        for mut prefix in [
+            vec![Err(anyhow!("Broken pipe"))],
+            vec![Ok(vec![0xa0, 1]), Err(anyhow!("Broken pipe"))],
+            (0..10).map(|_| Ok(vec![0xa0, 0])).collect(),
+        ] {
+            let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+            handle
+                .send_errors
+                .borrow_mut()
+                .extend([anyhow!("Broken pipe"), anyhow!("Broken pipe")]);
+            handle.reads.borrow_mut().append(&mut prefix);
+            queue_snapshot(&handle);
+            assert_eq!(
+                mgr.read_settings().unwrap().polling_rate,
+                PollingRate::Hz500
+            );
+            assert!(handle.writes.borrow().iter().all(|q| q[0] == 0xa0));
+        }
+    }
+
+    #[test]
+    fn readback_only_resends_the_report_that_timed_out() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        queue_snapshot(&handle);
+        let stale = [
+            Ok(vec![0xa0, 1]),
+            Ok(vec![6, 11, 1, 1, 254, 0, 0, 0, 0, 0, 0]),
+        ];
+        handle.reads.borrow_mut().splice(
+            4..4,
+            stale.into_iter().chain((0..9).map(|_| Ok(vec![0xa0]))),
+        );
+        assert_eq!(mgr.read_settings().unwrap().sensor, SensorConfig::default());
+        let writes = handle.writes.borrow();
+        assert_eq!(
+            writes.iter().map(|q| q[1]).collect::<Vec<_>>(),
+            [11, 6, 4, 4, 5, 8]
+        );
+        assert_eq!(writes[2], writes[3]);
+    }
+
+    #[test]
+    fn readback_bounds_persistent_stalls_and_rejects_wrong_profile() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        handle
+            .send_errors
+            .borrow_mut()
+            .extend((0..8).map(|_| anyhow!("Broken pipe")));
+        assert!(mgr.read_settings().is_err());
+        assert_eq!(handle.writes.borrow().len(), 3);
+        assert!(handle.feature_ids.borrow().is_empty());
+
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        for _ in 0..30 {
+            handle.reads.borrow_mut().extend([
+                Ok(vec![0xa0, 1]),
+                Ok(vec![11, 10, 2, 0x10, 0, 0, 0, 0, 0, 0]),
+            ]);
+        }
+        assert!(mgr.read_settings().is_err());
+        assert_eq!(handle.writes.borrow().len(), 2);
+    }
+
+    #[test]
+    fn readback_asks_for_version_before_polling_and_never_applies_settings() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("receiver");
+        state.borrow_mut().devices.push(dev_entry(
+            PRODUCT_ID_24G,
+            2,
+            CONFIG_USAGE_PAGE,
+            "/dev/test",
+        ));
+        state
+            .borrow_mut()
+            .open_results
+            .insert(CString::new("/dev/test").unwrap(), vec![Ok(handle.clone())]);
+        handle.reads.borrow_mut().push(Ok(vec![0xa0, 0]));
+        queue_snapshot(&handle);
         let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state.clone())));
         let settings = mgr.diagnose_readback().unwrap();
         assert_eq!((settings.firmware, settings.polling_rate), (0x1000, PollingRate::Hz500));
@@ -756,6 +855,10 @@ pub(crate) mod tests {
             [0xa0, 5, 15, 0, 1, 0, 0, 0],
             [0xa0, 8, 59, 0, 1, 0, 0, 0],
         ]);
+        assert_eq!(
+            *handle.feature_ids.borrow(),
+            [0xa0, 0xa0, 11, 0xa0, 6, 0xa0, 4, 0xa0, 5, 0xa0, 8]
+        );
         assert_eq!(state.borrow().waits, [500, 100, 500, 500, 500, 500].map(Duration::from_millis));
     }
 
@@ -798,24 +901,72 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn readback_stops_on_timeout_short_or_unknown_firmware_and_bad_polling() {
-        for reads in [
-            vec![],
-            vec![vec![0xa0, 1], vec![11, 10, 1, 0x10]],
-            vec![vec![0xa0, 1], vec![11, 10, 1, 0x20, 0, 0, 0, 0, 0, 0]],
-            vec![vec![0xa0, 1], vec![11, 10, 1, 0x10, 0, 0, 0, 0, 0, 0],
-                 vec![0xa0, 1], vec![6, 11, 1, 1, 0xfd, 0, 0, 0, 0, 0, 0]],
-        ] {
-            let state = Rc::new(RefCell::new(SharedMockState::default()));
-            let handle = MockHandleState::new("receiver");
-            let expected = if reads.len() == 4 { 2 } else { 1 };
-            let timeout = reads.is_empty();
-            handle.reads.borrow_mut().extend(reads.into_iter().map(Ok));
-            assert!(crate::device::readback::probe(&MockHandle(handle.clone()), &MockBackend(state.clone())).is_err());
-            assert_eq!(handle.writes.borrow().len(), expected);
-            if timeout {
-                assert_eq!(state.borrow().waits.len(), 10);
+    fn a_lost_device_clears_the_previous_sleep_signal() {
+        let (mut mgr, _) = connected_mouse(PRODUCT_ID_24G);
+        mgr.battery_status = BatteryStatus::parse(&[3, 16, 64, 0, 8]);
+        assert!(mgr.battery_status.unwrap().is_sleeping);
+        mgr.reset_handles();
+        assert!(mgr.battery_status.is_none());
+    }
+
+    #[test]
+    fn readback_aborts_on_disconnect_without_resending() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        handle
+            .reads
+            .borrow_mut()
+            .push(Err(hidapi::HidError::HidApiError {
+                message: "ioctl (GFEATURE): No such device".into(),
             }
+            .into()));
+        assert!(mgr.read_settings().is_err());
+        assert_eq!(handle.writes.borrow().len(), 1);
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        handle
+            .send_errors
+            .borrow_mut()
+            .push(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        assert!(mgr.read_settings().is_err());
+        assert_eq!(handle.writes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn readback_waits_for_late_firmware_without_restarting_other_reports() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        handle
+            .reads
+            .borrow_mut()
+            .extend((0..23).map(|_| Ok(vec![0xa0, 0])));
+        queue_snapshot(&handle);
+        assert_eq!(mgr.read_settings().unwrap().firmware, 0x1000);
+        assert_eq!(handle.writes.borrow().len(), 6);
+    }
+
+    #[test]
+    fn readback_stops_after_two_status_timeouts() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        let error = mgr.read_settings().unwrap_err();
+        assert!(error.to_string().contains("not ready for 0x0B"));
+        assert_eq!(handle.writes.borrow().len(), 2);
+        assert_eq!(*handle.feature_ids.borrow(), [0xa0; 30]);
+    }
+
+    #[test]
+    fn readback_rejects_unknown_firmware_bad_polling_and_checksums_without_retry() {
+        // Each status/frame pair represents one complete report.
+        for (index, byte, reason) in [
+            (1, 3, "Unsupported firmware"),
+            (3, 4, "Invalid polling complement"),
+            (5, 8, "Bad DPI checksum"),
+            (7, 4, "Bad power checksum"),
+            (9, 3, "Bad button checksum"),
+        ] {
+            let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+            queue_snapshot(&handle);
+            handle.reads.borrow_mut()[index].as_mut().unwrap()[byte] ^= 0x40;
+            let error = mgr.read_settings().unwrap_err();
+            assert!(error.to_string().contains(reason), "{error:#}");
+            assert_eq!(handle.writes.borrow().len(), index / 2 + 1);
         }
     }
 

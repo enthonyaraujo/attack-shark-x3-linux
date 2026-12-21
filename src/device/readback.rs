@@ -8,26 +8,91 @@ use tracing::debug;
 const MAILBOX: u8 = 0xa0;
 const VERSION: u8 = 0x0b;
 
+const RETRY_DELAY: Duration = Duration::from_millis(100);
+const PROCESSING: Duration = Duration::from_millis(500);
+const STATUS_POLLS: usize = 10;
+
+// The Linux hidraw backend commonly wraps ioctl failures in a text-only
+// HidApiError. Stop on a known disconnect even if the path reappears.
+fn terminal_error(error: &anyhow::Error) -> bool {
+    use std::io::{Error, ErrorKind};
+    let io = match error.downcast_ref::<hidapi::HidError>() {
+        Some(hidapi::HidError::IoError { error }) => Some(error),
+        _ => error.downcast_ref::<Error>(),
+    };
+    if let Some(io) = io {
+        return matches!(
+            io.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::NotFound | ErrorKind::NotConnected
+        ) || io.raw_os_error() == Some(19); // Linux ENODEV
+    }
+    let detail = error.root_cause().to_string();
+    [
+        "No such device",
+        "Permission denied",
+        "Device not connected",
+    ]
+    .iter()
+    .any(|reason| detail.ends_with(reason))
+}
+
 fn request<const N: usize>(
     dev: &dyn HidHandle,
     backend: &dyn HidBackend,
     id: u8,
 ) -> Result<[u8; N]> {
     let query = [MAILBOX, id, N as u8 - 2, 0, 1, 0, 0, 0];
-    if let Err(error) = dev.send_feature_report(&query) {
-        // Some receivers stall the next SET after a successful GET. Only retry a read request.
-        debug!("Retrying 0xA0 request for 0x{id:02X} after {error}");
-        backend.wait(Duration::from_millis(500));
-        dev.send_feature_report(&query)
-            .with_context(|| format!("Requesting report 0x{id:02X} via 0xA0"))?;
+    // A GET can stall the next SET on the FA60. Share the stall budget
+    // across both exchanges, and only ever resend this read-only request.
+    let mut stalls_left = 2;
+    let mut retried = false;
+    loop {
+        while let Err(error) = dev.send_feature_report(&query) {
+            if stalls_left == 0 || terminal_error(&error) {
+                return Err(error)
+                    .with_context(|| format!("Requesting report 0x{id:02X} via 0xA0"));
+            }
+            stalls_left -= 1;
+            debug!("Retrying 0xA0 request for 0x{id:02X} after {error}");
+            backend.wait(RETRY_DELAY);
+        }
+        // Only the initial firmware handshake gets extra time to wake up.
+        let polls = if retried && id == VERSION {
+            2 * STATUS_POLLS
+        } else {
+            STATUS_POLLS
+        };
+        match receive(dev, backend, id, polls) {
+            Err(error) if !retried && !terminal_error(&error) => {
+                retried = true;
+                backend.wait(RETRY_DELAY);
+                debug!("Retrying 0xA0 exchange for 0x{id:02X} after {error:#}");
+            }
+            result => return result,
+        }
     }
+}
+
+// Only transport and framing errors are retried. Decoding and validation
+// happen outside this loop so an unsupported device cannot pass by retrying.
+fn receive<const N: usize>(
+    dev: &dyn HidHandle,
+    backend: &dyn HidBackend,
+    id: u8,
+    polls: usize,
+) -> Result<[u8; N]> {
     let mut status = [0; 8];
-    for attempt in 0..10 {
-        backend.wait(Duration::from_millis(if attempt == 0 { 500 } else { 100 }));
+    let mut invalid = None;
+    for attempt in 0..polls {
+        backend.wait(if attempt == 0 {
+            PROCESSING
+        } else {
+            RETRY_DELAY
+        });
         status = [MAILBOX, 0, 0, 0, 0, 0, 0, 0];
         let n = dev
             .get_feature_report(&mut status)
-            .context("Reading 0xA0 status")?;
+            .with_context(|| format!("Reading 0xA0 status for 0x{id:02X}"))?;
         if n < 2 || status[..2] != [MAILBOX, 1] {
             continue;
         }
@@ -36,17 +101,24 @@ fn request<const N: usize>(
         let n = dev
             .get_feature_report(&mut frame)
             .with_context(|| format!("Reading feature 0x{id:02X}"))?;
+        if n == N && frame[..3] == [id, N as u8, PROFILE_INDEX] {
+            return Ok(frame);
+        }
+        // A0 01 can precede the matching data. Poll again within the same
+        // budget before issuing another request, always with fresh buffers.
         debug!(
-            "Feature 0x{id:02X} ({n} bytes): {:02X?}",
-            &frame[..n.min(frame.len())]
+            "Discarding 0x{id:02X} response ({n}/{N} bytes, header {:02X?})",
+            &frame[..n.min(3)]
         );
-        ensure!(
-            n == N && frame[..3] == [id, N as u8, PROFILE_INDEX],
-            "Unexpected or short 0x{id:02X} reply ({n}/{N})"
-        );
-        return Ok(frame);
+        invalid = Some((n, [frame[0], frame[1], frame[2]]));
     }
-    bail!("0xA0 not ready for 0x{id:02X} after 10 attempts (last status {status:02X?})")
+    if let Some((n, header)) = invalid {
+        bail!(
+            "Unexpected or short 0x{id:02X} reply ({n}/{N} bytes, header {:02X?})",
+            &header[..n.min(3)]
+        );
+    }
+    bail!("0xA0 not ready for 0x{id:02X} after {polls} attempts (last status {status:02X?})")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +152,7 @@ pub(super) fn probe(dev: &dyn HidHandle, backend: &dyn HidBackend) -> Result<Mou
     let power = decode_power(&energy)?;
     let mapping = request::<{ LEN_REPORT_BUTTONS + 2 }>(dev, backend, REPORT_BUTTONS)?;
     let buttons = decode_buttons(&mapping)?;
+    debug!("Verified all five wireless reports for firmware 0x{firmware:04X}");
     Ok(MouseSettings {
         firmware,
         polling_rate,
