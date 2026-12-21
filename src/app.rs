@@ -337,22 +337,29 @@ impl eframe::App for AttackSharkApp {
 
         // Macro Manager Dialog Modal
         if self.buttons_panel.open_macro_dialog {
+            if let Some(button) = self.buttons_panel.macro_editor_button.take() {
+                self.macro_dialog.target_button = button;
+            }
             self.macro_dialog.show(
                 ctx,
                 &mut self.buttons_panel.open_macro_dialog,
                 &mut self.config.macros,
-                &mut self.device,
+                &mut self.buttons_panel.pending_macro_upload,
             );
         }
 
-        if let Some((macro_idx, hw_block_id)) = self.buttons_panel.pending_macro_upload.take() {
-            if let Some(macro_item) = self.config.macros.get(macro_idx) {
-                let dev_macro = macro_item.to_device_macro();
-                if let Err(e) = self.device.upload_macro_to_button(&dev_macro, hw_block_id) {
-                    error!("Failed to upload assigned macro: {}", e);
-                    self.set_status(format!("Macro upload error: {}", e));
+        if let Some((macro_idx, button)) = self.buttons_panel.pending_macro_upload.take() {
+            if let Some(item) = self.config.macros.get(macro_idx) {
+                let buttons = &mut self.config.profiles.active_profile_mut().buttons;
+                match self.device.assign_macro(buttons, button, &item.to_device_macro()) {
+                    Ok(()) => match self.config.save() {
+                        Ok(()) => self.set_status(format!("Macro assigned to button {button}.")),
+                        Err(e) => self.set_status(format!("Macro sent, but local save failed: {e}")),
+                    },
+                    Err(e) => self.set_status(format!("Macro upload failed: {e:#}")),
                 }
             }
+            return;
         }
 
         if profile_switched {

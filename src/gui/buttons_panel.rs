@@ -6,7 +6,7 @@ use crate::buttons::{available_actions, ButtonAction, ButtonConfig};
 use crate::gui::theme::*;
 use crate::macros::MacroItem;
 use crate::protocol::buttons::{
-    button_hardware_macro_block, hid_key_name, SUPPORTED_HID_KEYS,
+    hid_key_name, SUPPORTED_HID_KEYS,
 };
 
 #[derive(Debug, Clone)]
@@ -26,8 +26,9 @@ struct MacroPickerState {
 pub struct ButtonsPanel {
     pub is_expanded: bool,
     pub open_macro_dialog: bool,
-    /// Scheduled `(macro_index, target_button_hw_block_id)` upload when assigning a macro to a button.
-    pub pending_macro_upload: Option<(usize, u8)>,
+    pub macro_editor_button: Option<usize>,
+    /// Scheduled `(macro_index, physical_button)` upload when assigning a macro to a button.
+    pub pending_macro_upload: Option<(usize, usize)>,
     keybind_editor: Option<KeybindEditorState>,
     macro_picker: Option<MacroPickerState>,
 }
@@ -37,6 +38,7 @@ impl Default for ButtonsPanel {
         Self {
             is_expanded: true,
             open_macro_dialog: false,
+            macro_editor_button: None,
             pending_macro_upload: None,
             keybind_editor: None,
             macro_picker: None,
@@ -141,7 +143,7 @@ impl ButtonsPanel {
         pending_apply: &mut bool,
     ) {
         self.show_keybind_modal(ctx, btn_cfg, pending_apply);
-        self.show_macro_picker_modal(ctx, btn_cfg, macros, pending_apply);
+        self.show_macro_picker_modal(ctx, macros);
     }
 
     fn show_keybind_modal(
@@ -339,13 +341,7 @@ impl ButtonsPanel {
         }
     }
 
-    fn show_macro_picker_modal(
-        &mut self,
-        ctx: &egui::Context,
-        btn_cfg: &mut ButtonConfig,
-        macros: &[MacroItem],
-        pending_apply: &mut bool,
-    ) {
+    fn show_macro_picker_modal(&mut self, ctx: &egui::Context, macros: &[MacroItem]) {
         let Some(mut picker) = self.macro_picker.take() else {
             return;
         };
@@ -357,8 +353,6 @@ impl ButtonsPanel {
             picker.selected_macro_idx = macros.len() - 1;
         }
 
-        let hw_block_id = button_hardware_macro_block(picker.button_idx).unwrap_or(8);
-
         egui::Window::new(format!("Assign Macro — Button {}", picker.button_idx))
             .collapsible(false)
             .resizable(false)
@@ -369,8 +363,8 @@ impl ButtonsPanel {
 
                 ui.label(
                     egui::RichText::new(format!(
-                        "Select a macro to upload and bind to Button {} (hardware slot {}):",
-                        picker.button_idx, hw_block_id
+                        "Select a macro to upload and bind to Button {}:",
+                        picker.button_idx
                     ))
                     .color(COLOR_TEXT_SECONDARY)
                     .size(11.5),
@@ -425,6 +419,7 @@ impl ButtonsPanel {
                         )
                         .clicked()
                     {
+                        self.macro_editor_button = Some(picker.button_idx);
                         self.open_macro_dialog = true;
                         keep_open = false;
                     }
@@ -442,11 +437,7 @@ impl ButtonsPanel {
             });
 
         if confirmed {
-            if let Some(slot) = button_action_mut(btn_cfg, picker.button_idx) {
-                *slot = ButtonAction::Macro { slot: hw_block_id };
-                self.pending_macro_upload = Some((picker.selected_macro_idx, hw_block_id));
-                *pending_apply = true;
-            }
+            self.pending_macro_upload = Some((picker.selected_macro_idx, picker.button_idx));
         } else if keep_open {
             self.macro_picker = Some(picker);
         }
