@@ -768,6 +768,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn incomplete_dpi_reply_with_valid_header_cannot_publish_a_profile() {
+        let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+        queue_snapshot(&handle);
+        // The FA60 returned 53/58 bytes with the expected header. Even a
+        // valid checksum in that prefix cannot establish a complete frame.
+        let mut replies = handle.reads.borrow_mut();
+        let short = replies[5].as_ref().unwrap()[..53].to_vec();
+        replies.truncate(4);
+        for _ in 0..20 {
+            replies.push(Ok(vec![0xa0, 1]));
+            replies.push(Ok(short.clone()));
+        }
+        drop(replies);
+        let err = mgr.read_settings().unwrap_err();
+        assert!(err.to_string().contains("53/58"));
+        let writes = handle.writes.borrow();
+        assert!(writes.iter().all(|query| query[0] == 0xa0));
+        assert_eq!(
+            writes.iter().map(|q| q[1]).collect::<Vec<_>>(),
+            [11, 6, 4, 4]
+        );
+    }
+
+    #[test]
     fn readback_polls_again_before_resending_after_stale_or_short_data() {
         let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
         queue_snapshot(&handle);
