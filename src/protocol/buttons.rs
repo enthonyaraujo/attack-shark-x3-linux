@@ -55,6 +55,16 @@ pub enum ButtonAction {
     VolumeDown,
     MyComputer,
     BrowserHome,
+    EasyAimDefault,
+    PreviousTrack,
+    Stop,
+    Calculator,
+    Email,
+    BrowserForward,
+    BrowserBackward,
+    BrowserStop,
+    BrowserRefresh,
+    BrowserSearch,
     Raw(u8, u8, u8),
 }
 
@@ -85,6 +95,18 @@ impl ButtonAction {
             Self::VolumeDown => [0x1C, 0, 0],
             Self::MyComputer => [0x23, 0, 0],
             Self::BrowserHome => [0x25, 0, 0],
+            // X3.exe, action table at 0x41C4A8. Keep the old EasyAim bytes
+            // for existing profiles and snapshots, even after editing another field.
+            Self::EasyAimDefault => [0x10, 0, 3],
+            Self::PreviousTrack => [0x16, 0, 0],
+            Self::Stop => [0x19, 0, 0],
+            Self::Calculator => [0x1D, 0, 0],
+            Self::Email => [0x1E, 0, 0],
+            Self::BrowserForward => [0x20, 0, 0],
+            Self::BrowserBackward => [0x21, 0, 0],
+            Self::BrowserStop => [0x22, 0, 0],
+            Self::BrowserRefresh => [0x24, 0, 0],
+            Self::BrowserSearch => [0x26, 0, 0],
             Self::Raw(a, b, c) => [a, b, c],
         }
     }
@@ -104,6 +126,7 @@ impl ButtonAction {
             0x0D => Self::DpiCycle,
             0x0E => Self::DpiUp,
             0x0F => Self::DpiDown,
+            0x10 if bytes == [0x10, 0, 3] => Self::EasyAimDefault,
             0x10 => Self::EasyAim,
             0x11 => Self::KeyboardShortcut {
                 modifiers: bytes[1],
@@ -118,6 +141,15 @@ impl ButtonAction {
             0x1C => Self::VolumeDown,
             0x23 => Self::MyComputer,
             0x25 => Self::BrowserHome,
+            0x16 if bytes[1..] == [0, 0] => Self::PreviousTrack,
+            0x19 if bytes[1..] == [0, 0] => Self::Stop,
+            0x1D if bytes[1..] == [0, 0] => Self::Calculator,
+            0x1E if bytes[1..] == [0, 0] => Self::Email,
+            0x20 if bytes[1..] == [0, 0] => Self::BrowserForward,
+            0x21 if bytes[1..] == [0, 0] => Self::BrowserBackward,
+            0x22 if bytes[1..] == [0, 0] => Self::BrowserStop,
+            0x24 if bytes[1..] == [0, 0] => Self::BrowserRefresh,
+            0x26 if bytes[1..] == [0, 0] => Self::BrowserSearch,
             other => Self::Raw(other, bytes[1], bytes[2]),
         }
     }
@@ -137,7 +169,17 @@ impl ButtonAction {
             Self::DpiCycle => "DPI Cycle".into(),
             Self::DpiUp => "DPI +".into(),
             Self::DpiDown => "DPI -".into(),
-            Self::EasyAim => "Easy Aim".into(),
+            Self::EasyAim => "Easy Aim (legacy)".into(),
+            Self::EasyAimDefault => "Easy Aim".into(),
+            Self::PreviousTrack => "Previous Track".into(),
+            Self::Stop => "Stop".into(),
+            Self::Calculator => "Calculator".into(),
+            Self::Email => "Email".into(),
+            Self::BrowserForward => "Browser Forward".into(),
+            Self::BrowserBackward => "Browser Backward".into(),
+            Self::BrowserStop => "Browser Stop".into(),
+            Self::BrowserRefresh => "Browser Refresh".into(),
+            Self::BrowserSearch => "Browser Search".into(),
             Self::KeyboardShortcut { modifiers, key } => {
                 let mut parts = Vec::new();
                 if modifiers & 0x01 != 0 { parts.push("Ctrl"); }
@@ -269,6 +311,8 @@ pub fn build_buttons_report(config: &ButtonConfig) -> Result<[u8; LEN_REPORT_BUT
             {
                 bail!("Invalid shortcut on button {button}");
             }
+            // Previously unknown media codes may still be stored as Raw.
+            ButtonAction::Raw(0x16 | 0x19 | 0x1D | 0x1E | 0x20..=0x22 | 0x24 | 0x26, 0, 0) => {}
             ButtonAction::Raw(..) if ButtonAction::from_bytes(action.to_bytes()) != action => {
                 bail!("Invalid raw action on button {button}");
             }

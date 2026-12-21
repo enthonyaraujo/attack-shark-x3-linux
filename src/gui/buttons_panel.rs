@@ -2,7 +2,7 @@
 //! including custom keyboard keybind capture/picker and macro assignment modals.
 
 use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
-use crate::buttons::{available_actions, ButtonAction, ButtonConfig};
+use crate::buttons::{available_actions, menu_label, ButtonAction, ButtonConfig, SHORTCUT_PRESETS};
 use crate::gui::theme::*;
 use crate::macros::MacroItem;
 use crate::protocol::buttons::{
@@ -485,17 +485,10 @@ fn render_button_row(
         // Wide Dropdown Combo Button
         let combo_w = ui.available_width();
         egui::ComboBox::from_id_salt(format!("btn_combo_{}", idx))
-            .selected_text(action.label())
+            .selected_text(menu_label(*action))
+            .height(330.0)
             .width(combo_w - 8.0)
             .show_ui(ui, |ui| {
-                for &act in available_actions() {
-                    if ui.selectable_value(action, act, act.label()).changed() {
-                        *pending_apply = true;
-                    }
-                }
-
-                ui.separator();
-
                 let is_keybind = matches!(action, ButtonAction::KeyboardShortcut { .. });
                 if ui
                     .selectable_label(is_keybind, "Keyboard Key / Shortcut...")
@@ -507,6 +500,26 @@ fn render_button_row(
                 let is_macro = matches!(action, ButtonAction::Macro { .. });
                 if ui.selectable_label(is_macro, "Assign Macro...").clicked() {
                     *open_macro_for = Some(idx);
+                }
+
+                for &act in available_actions() {
+                    let section = match act {
+                        ButtonAction::LeftClick => "Mouse",
+                        ButtonAction::DpiCycle => "DPI",
+                        ButtonAction::MediaPlayer => "Media",
+                        ButtonAction::BrowserHome => "Browser & apps",
+                        _ => "",
+                    };
+                    if !section.is_empty() {
+                        ui.separator();
+                        ui.strong(section);
+                    }
+                    *pending_apply |= ui.selectable_value(action, act, act.label()).changed();
+                }
+                ui.separator();
+                ui.strong("Shortcuts");
+                for &(_, preset) in SHORTCUT_PRESETS {
+                    *pending_apply |= ui.selectable_value(action, preset, menu_label(preset)).changed();
                 }
             });
     });
