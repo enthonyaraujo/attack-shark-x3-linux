@@ -32,7 +32,21 @@
 - **Local Persistence**:
   - Windows stores profiles in `%APPDATA%\Attack SharkX3Mouse\ms_1\pro.data`.
   - Windows stores macros in `%APPDATA%\Attack SharkX3Mouse\ms_1\macro.data`.
-  - The hardware does NOT support read-back (`HidD_GetFeature` is not supported for configuration reports). Settings must be persisted locally by the software and re-transmitted on apply.
+  - The tested X3 receiver returned configuration data after a [0xA0 request and readiness check](usb-protocol.md#6-wireless-settings-readback). A direct GET alone was insufficient. Named profiles and macro sequences stay local.
+
+### X3 macro encoding
+
+In the extracted `X3.exe`, the playback controls at `0x416CF0–0x416D29` select
+mode 0, 1 or 2. The count check at `0x416DBB–0x416DEA` accepts 1–255.
+The serializer at `0x41438E` and `0x4143BD` places mode at offset 0 and
+count at offset 4. The event encoder at `0x414400–0x4144DC` converts
+milliseconds to 10 ms ticks and marks releases with bit 7.
+
+The assignment path at `0x413F0E` precedes macro upload at `0x413F4C`.
+The wired and wireless page writers at `0x413625–0x4136BD` and
+`0x41377C–0x413865` use different pacing and final lengths. These are
+static observations from this installer build. Physical playback still
+needs the [hardware checks](usb-protocol.md#7-hardware-verification).
 
 ## 3. Discovered Hardware Targets
 

@@ -4,7 +4,7 @@
 
 Communication is handled via **HID Feature Reports** on Usage Page `0x000B`, Usage `0x0000` (Interface 2, `MI_02`).
 
-Every configuration packet begins with a self-describing 3-byte header:
+Settings reports `0x04`, `0x05`, `0x06` and `0x08` share this header.
 ```text
 [0] Report ID
 [1] Total packet length in bytes
@@ -21,7 +21,9 @@ Every configuration packet begins with a self-describing 3-byte header:
 | `0x05` | 15 bytes | **Power & Debounce** (Idle sleep, deep sleep, key debounce time) |
 | `0x06` | 9 bytes | **Polling Rate** (125 Hz, 250 Hz, 500 Hz, 1000 Hz) |
 | `0x08` | 59 bytes | **18-slot Button Table** (actions, shortcuts, macros) |
-| `0x09` | 64 / 12 bytes | **Macro Upload Chunks** (transfers 128-byte hardware macro block) |
+| `0x09` | 64 bytes | **Macro upload** (three transfers per block) |
+| `0xA0` | 8 bytes | **Wireless read request and status** |
+| `0x0B` | 10 bytes returned | **Firmware signature** |
 
 ## 2. Integrity & Checksums
 
@@ -61,18 +63,70 @@ The full wireless apply takes about 2.5 seconds. This delay affects configuratio
 writes, not the frequency of mouse input events. Macro-upload pacing is separate.
 
 ## 4. Hardware Macro Storage (Report `0x09`)
-- 128-byte block divided into 3 chunks (`<block_id>` is the 1-based button table index: Left=`0x01`, Right=`0x02`, Middle=`0x03`, Forward=`0x07`, Backward=`0x08`):
-  - Chunk 0 (64 bytes): header `[0x09, 0x40, <block_id>, 0x00]` + bytes 0..60
-  - Chunk 1 (64 bytes): header `[0x09, 0x40, <block_id>, 0x01]` + bytes 60..120
-  - Chunk 2 (12 bytes): header `[0x09, 0x0C, <block_id>, 0x02]` + bytes 120..128
-- Slot 2 (`block[0] = 0x02`) is used for hardware playback (slot 0 is ignored by firmware).
+The target is a one-based button table index. Left, right, middle, forward
+and back use IDs 1, 2, 3, 7 and 8. The assignment sends `0x0C`, then
+`0x08` with action `12 00 <id>`, followed by three `0x09` pages targeting
+the same ID. At least one left-click mapping must remain. A partial transfer
+can already have changed the button. Check the mapping before retrying.
+
+| Block offset | Meaning |
+| --- | --- |
+| 0 | Playback mode. 0 runs a fixed count, 1 repeats until a key press, 2 repeats while held. |
+| 4 | Fixed count from 1 to 255. The other modes send 1. |
+| 25 | Number of events, up to 50. |
+| 26–125 | Pairs of delay and HID usage. Bits 0–6 hold 1–127 ticks of 10 ms each. Bit 7 marks release. |
+| 126–127 | Big-endian sum of bytes 0–125. |
+
+Each page starts with `09 <length> <id> <page>`. Pages 0, 1 and 2 carry
+60, 60 and 8 payload bytes respectively. All transfers use 64 bytes with
+zero padding. Wireless page 2 declares length `0C`. All other pages declare
+`40`. Wait 1000 ms per wireless page or 200 ms per wired page.
+See the [X3 executable evidence](reverse-engineering.md#x3-macro-encoding).
 
 ## 5. Battery & Status Reporting (Report `0x03`)
 - Received on Usage Page `0x000A` (endpoint `0x83`) as 5-byte unsolicited input reports:
   - **Battery / Sleep status** (sent every ~2 s over 2.4 GHz): `03 10 40 <awake> <level>`
-    - `buf[1..=2]` (`0x10 0x40`, LE `0x4010`): battery/sleep status event opcode (constant `0x40`, not a voltage reading).
+    - `buf[1..=2]` (`0x10 0x40`, LE `0x4010`): model byte `10` followed by battery/sleep event `40`. Related models share this value. The frame contains no voltage.
     - `buf[3]`: `0x00` = device asleep, non-zero (`0x01`) = awake.
     - `buf[4]`: discrete charge level `1..=10` representing `10%..=100%` in 10% steps (`level * 10`, e.g. `0x06` = 60%).
   - **Config write ACK**: `03 10 50 00 <report_id>` (`0x5010` LE).
   - **Config write NACK / error**: `03 10 ff ff 00`.
 - Over wired USB (`PID 0xFA61`), the mouse does not emit `03 10 40 ...` battery reports; the official software displays `"Charging..."`.
+
+## 6. Wireless settings readback
+
+The [report in issue #7](https://github.com/enthonyaraujo/attack-shark-x3-linux/issues/7)
+suggested the mailbox handshake. On the tested `1D57:FA60` X3, send
+`A0 <id> <length> 00 01 00 00 00` as a feature report. Wait 500 ms,
+then read `A0` up to ten times at 100 ms intervals. When the first two
+bytes are `A0 01`, read the requested feature using **length + 2** bytes.
+A stalled SET may be retried once after 500 ms.
+
+| Requested ID | Requested bytes | Returned bytes | Observed values |
+| --- | ---: | ---: | --- |
+| `0B` | 8 | 10 | Signature `10 00` |
+| `06` | 9 | 11 | `01 FE`, 1000 Hz |
+| `04` | 56 | 58 | Active 800 DPI, stages 800, 1000, 2400, 3200, 5000, 26000 |
+| `05` | 15 | 17 | Sleep 30 s, deep sleep 10 min, debounce 8 ms |
+| `08` | 59 | 61 | Factory button mapping |
+
+The app accepts a full snapshot only after checking each ID, returned length,
+profile 1, the `10xx` signature, polling complement, sensor indicator `01`,
+six enabled DPI stages, checksums and lossless re-encoding of settings.
+Checksum offsets stay fixed. The app skips automatic readback over wired
+USB and does not fetch macro contents. A timeout leaves local settings
+available. The app can retry after wake or via **Read mouse**.
+
+## 7. Hardware verification
+
+1. With the receiver attached and the X3 awake, run `cargo run --locked -- --diagnose-readback`.
+   Compare the printed values with the GUI and the polling rate measured during continuous movement.
+2. Open the app, verify the temporary mouse view and use **+** to copy the settings.
+   Check that the original saved profile is unchanged. Test a disconnect during a read.
+3. For a separate write test, record the original side-button action and use a button
+   without a valuable stored macro. Upload one C tap at 50 ms in **Fixed count** mode.
+   In an empty text editor, check that one press produces one character, then three
+   when set to three runs. Check that **While held** stops on release and **Until a
+   key is pressed** stops on a key press. Restore the original action afterwards.
+4. Repeat the playback checks on USB and 2.4 GHz. The readback observations above
+   and automated packet tests do not establish physical playback behavior.

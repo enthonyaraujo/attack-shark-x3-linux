@@ -29,21 +29,41 @@ A native, independent, and open-source **Rust** implementation for complete conf
 - **Power Management**:
   - Sleep time: 0.5 to 30 minutes.
   - Deep sleep time: 1 to 60 minutes.
-  - Real-time battery level and voltage reading via HID.
+  - Wireless battery level in 10% steps and sleep status via HID.
 - **Button Remapping**:
   - Individual configuration of the 5 physical buttons (Left Click, Right Click, Middle Click, Forward, and Back).
   - Multimedia functions, web navigation, DPI cycling, and custom shortcuts (key combinations).
 - **Hardware Macros**:
-  - Creation of key sequences and saving to the mouse firmware (Slot 2).
-  - Direct execution by hardware without relying on software injection into the system.
+  - In **Macro Manager**, select a button and choose **Fixed count** (1–255 runs), **Until a key is pressed**, or **While held**.
+  - Use **Assign & Upload** to send up to 25 keystrokes with a 10–1270 ms delay between events. Keep at least one left-click button.
+  - New macros default to one run. Existing macros saved with `slot = 2` retain **While held**. Reassign a macro after editing it to update the mouse.
 - **Profiles and Persistence**:
-  - Profile creation, switching, deletion, and restoration.
+  - Experimental **Mouse settings** view for compatible 2.4 GHz receivers. The app reads DPI, sensor options, power, polling rate and button assignments on connection.
+  - Select **+** in this view to save a separate local copy. Selecting a saved profile applies it to the mouse. Macro sequences remain local.
   - Automatic persistence in `~/.config/attack-shark-x3/config.toml`.
 - **Native Graphical Interface**:
   - Built with `egui/eframe`, using X11 or XWayland in Wayland sessions (GNOME, KDE Plasma, XFCE, etc.).
   - Faithful visual reproduction of the original DuiLib interface.
 
 ---
+
+## Checking wireless settings
+
+Wake the X3 and disconnect the USB cable before opening the app. A successful
+read shows **Mouse settings · 2.4 GHz** without changing your saved profiles.
+If the receiver does not respond or fails validation, the app shows local settings.
+Use **Read mouse** to retry before applying changes. Set `auto_connect = false`
+in the configuration file to skip automatic reads.
+
+To diagnose the receiver from a source checkout, close the GUI and run
+
+```sh
+cargo run --locked -- --diagnose-readback
+```
+
+This sends only read requests. It does not apply settings or save a profile.
+See [wireless readback and validation](docs/usb-protocol.md#6-wireless-settings-readback)
+for the supported layout and the hardware test procedure.
 
 ## Installation and Execution
 
@@ -128,7 +148,7 @@ attacksharkx3-linux/
 │   │   ├── polling.rs          # Report 0x06 (Polling rate)
 │   │   ├── buttons.rs          # Report 0x08 (18-slot mapping)
 │   │   ├── macro_upload.rs     # Report 0x09 (Macro block upload)
-│   │   └── battery.rs          # Report 0x03 (Battery/voltage reading)
+│   │   └── battery.rs          # Report 0x03 (Battery/sleep status)
 │   ├── device/                 # HID detection and communication via hidapi
 │   ├── dpi/                    # Business rules and DPI validation
 │   ├── buttons/                # Button actions and remapping
