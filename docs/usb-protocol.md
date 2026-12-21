@@ -68,15 +68,26 @@ receiver** or **15 ms for wired USB**. The receiver delay prevents rapid
 configuration writes from leaving the polling rate unchanged. It was validated
 with `evhz` at 125, 250, 500 and 1000 Hz; see the
 [investigation and hardware evidence](wireless-polling-investigation.md).
-The full wireless apply takes about 2.5 seconds. This delay affects configuration
-writes, not the frequency of mouse input events. Macro-upload pacing is separate.
+The five wireless reports take about 2.5 seconds. Each assigned macro in a
+local profile adds three `0x09` pages after the button table, taking another
+3 seconds over wireless or 600 ms over USB.
 
 ## 4. Hardware Macro Storage (Report `0x09`)
 The target is a one-based button table index. Left, right, middle, forward
 and back use IDs 1, 2, 3, 7 and 8. The assignment sends `0x0C`, then
 `0x08` with action `12 00 <id>`, followed by three `0x09` pages targeting
 the same ID. At least one left-click mapping must remain. A partial transfer
-can already have changed the button. Check the mapping before retrying.
+can already have changed the button.
+
+Each local profile stores a separate copy of the sequence for each assigned
+button. Before the first report, the app validates all bound sequences and
+blocks local uploads if a button has only a macro slot. A local assignment
+sends the selected block first, followed by the other bound blocks without
+repeating `0x0C` or `0x08`. Live edits only upload the selected block.
+
+The first failed write stops the transfer. The app keeps the previous local
+assignment, warns about incomplete device state and never attempts an automatic
+rollback. Reapply the intended sequences explicitly after checking the device.
 
 | Block offset | Meaning |
 | --- | --- |
@@ -140,9 +151,10 @@ sleep. The app can retry after wake or via **Read mouse**.
 
 After a successful send with automatic wireless readback enabled, the GUI
 reads a fresh snapshot on the same connection. It compares the re-encoded
-sensor, power, polling and button reports with the bytes sent. After macro
-upload it compares only the button table. Macro playback and persistence
-across a power cycle still require separate checks.
+sensor, power, polling and button reports with the bytes sent. After an
+assignment through **Assign & Upload** it compares only the button table.
+Neither check reads the sequence stored in a macro block. Macro playback and
+persistence across a power cycle still require separate checks.
 
 A mismatch displays a warning and refreshes the live view from the receiver.
 An explicitly selected local profile stays local. A failed read invalidates the
@@ -170,6 +182,14 @@ replays the write. USB and `auto_connect = false` skip the check.
    Use **Assign & Upload** after each change.
 4. Repeat the playback checks on USB and 2.4 GHz. Restore the original button
    action afterwards.
+5. To check profile isolation, use two local copies of the same known settings
+   and a spare side button. In **Macro Manager**, use **Save to profile** for
+   one A tap in the first profile and one B tap in the second. Reopen the app.
+   Select the first, second and first profiles in turn, confirming **Apply
+   profile…** each time. Press the button once after each completed transfer.
+   Expect `aba` in a blank editor with Caps Lock off. Restore the original
+   settings after the test. Run this check only if you can restore every
+   affected assignment and sequence.
 
 On 2026-12-21, the X3 owner reported that all five playback checks passed
 on both connections. The `0xA0` readback test covered only the 2.4 GHz receiver.

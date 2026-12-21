@@ -232,6 +232,17 @@ impl Default for ButtonConfig {
 }
 
 impl ButtonConfig {
+    pub(crate) fn action_mut(&mut self, button: usize) -> Option<&mut ButtonAction> {
+        match button {
+            1 => Some(&mut self.button1_left),
+            2 => Some(&mut self.button2_right),
+            3 => Some(&mut self.button3_middle),
+            4 => Some(&mut self.button4_forward),
+            5 => Some(&mut self.button5_backward),
+            _ => None,
+        }
+    }
+
     pub(crate) fn actions(&self) -> [ButtonAction; 5] {
         [
             self.button1_left,

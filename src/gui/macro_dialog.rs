@@ -27,6 +27,7 @@ impl MacroDialog {
         is_open: &mut bool,
         macros: &mut Vec<MacroItem>,
         pending: &mut Option<(usize, usize)>,
+        local_profile: Option<&mut crate::profiles::Profile>,
     ) -> bool {
         if !*is_open {
             return false;
@@ -229,10 +230,37 @@ impl MacroDialog {
                                             );
                                         }
                                     });
+                            });
+                            let can_assign =
+                                !current.events.is_empty() && !current.name.trim().is_empty();
+                            ui.horizontal(|ui| {
+                                if let Some(profile) = local_profile {
+                                    let staged = profile
+                                        .with_macro(self.target_button, &current.to_device_macro());
+                                    let save = ui
+                                        .add_enabled(
+                                            staged.is_ok(),
+                                            egui::Button::new("Save to profile"),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Save a copy in “{}” without writing to the mouse",
+                                            profile.name
+                                        ));
+                                    match staged {
+                                        Ok(next) if save.clicked() => {
+                                            *profile = next;
+                                            changed = true;
+                                            assigned = true;
+                                        }
+                                        Err(error) => {
+                                            save.on_disabled_hover_text(error.to_string());
+                                        }
+                                        _ => {}
+                                    }
+                                }
                                 if ui
                                     .add_enabled(
-                                        !current.events.is_empty()
-                                            && !current.name.trim().is_empty(),
+                                        can_assign,
                                         egui::Button::new(
                                             egui::RichText::new("Assign & Upload")
                                                 .color(Color32::WHITE)
@@ -269,12 +297,16 @@ mod tests {
         let mut open = true;
         let mut pending = None;
         let mut items = vec![MacroItem::default()];
+        let mut profile = crate::profiles::Profile::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(960., 680.));
-        for mode in [
+        for (mode, local) in [
             PlaybackMode::Fixed,
             PlaybackMode::UntilKey,
             PlaybackMode::WhileHeld,
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|mode| [(mode, true), (mode, false)])
+        {
             items[0].mode = mode;
             let mut labels = Vec::new();
             for _ in 0..3 {
@@ -285,7 +317,13 @@ mod tests {
                         ..Default::default()
                     },
                     |ctx| {
-                        dialog.show(ctx, &mut open, &mut items, &mut pending);
+                        dialog.show(
+                            ctx,
+                            &mut open,
+                            &mut items,
+                            &mut pending,
+                            local.then_some(&mut profile),
+                        );
                     },
                 );
                 for clipped in output.shapes {
@@ -308,6 +346,7 @@ mod tests {
                 mode == PlaybackMode::Fixed
             );
             assert!(labels.iter().any(|s| s == "Assign & Upload"));
+            assert_eq!(labels.iter().any(|s| s == "Save to profile"), local);
             assert!(labels.iter().any(|s| s == "Event delay"));
             assert!(pending.is_none());
         }

@@ -12,21 +12,22 @@ use crate::config::AppConfig;
 use crate::device::{sync::ReceiverSync, ConnectionType, DeviceManager, MouseSettings};
 use crate::gui::{profiles_panel::ProfileChange, *};
 use crate::permissions::PermissionSetup;
-use crate::protocol::{build_buttons_report, ApplyBurst, LEN_REPORT_BUTTONS};
+use crate::profiles::Profile;
+use crate::protocol::{build_buttons_report, ApplyBurst, DeviceMacro, LEN_REPORT_BUTTONS};
 use crate::tray::{AttackSharkTray, TrayEvent, TrayService};
 use crate::window::WindowState;
 
 // Compare the encoded reports so rounding to supported values is consistent.
 // A button mapping is readable, but the macro sequence itself is not.
 enum Verification {
-    Settings(ApplyBurst),
+    Settings(ApplyBurst, bool),
     Buttons([u8; LEN_REPORT_BUTTONS]),
 }
 
 impl Verification {
     fn check(&self, settings: &MouseSettings) -> &'static str {
         match self {
-            Self::Settings(expected) => {
+            Self::Settings(expected, uploaded_macros) => {
                 let actual = ApplyBurst::build(
                     &settings.sensor,
                     &settings.power,
@@ -34,7 +35,11 @@ impl Verification {
                     &settings.buttons,
                 );
                 if actual.as_ref().is_ok_and(|data| data == expected) {
-                    "Mouse settings verified."
+                    if *uploaded_macros {
+                        "Mouse settings verified. Macro sequences unverified."
+                    } else {
+                        "Mouse settings verified."
+                    }
                 } else {
                     "Mouse settings differ from the values sent. Check the mouse before retrying."
                 }
@@ -57,6 +62,7 @@ pub struct AttackSharkApp {
     config: AppConfig,
     save_pending: bool,
     save_error: Option<String>,
+    incomplete_upload: bool,
     device: DeviceManager,
     receiver_sync: ReceiverSync,
     connection_id: Option<u64>,
@@ -103,6 +109,7 @@ impl AttackSharkApp {
             config,
             save_pending: false,
             save_error: None,
+            incomplete_upload: false,
             connection_id: device.connection_id(),
             confirmation: None,
             verification: None,
@@ -190,13 +197,19 @@ impl AttackSharkApp {
                     self.set_status(check.check(&settings));
                     // Keep an explicitly selected local profile local. Refresh the
                     // live view from the device without dropping unrelated DPI edits.
-                    if let Some(live) = &self.config.profiles.mouse {
+                    if let Some(live) = &mut self.config.profiles.mouse {
                         if live.sensor.dpi_stages != settings.sensor.dpi_stages
                             || live.sensor.active_stage != settings.sensor.active_stage
                         {
                             self.dpi_panel.text_buffers.clear();
                         }
+                        // Only carry our own uploads through verification on
+                        // the same connection. A fresh read has no sequences.
+                        let bindings = std::mem::take(&mut live.macro_bindings);
                         self.config.profiles.show_mouse(settings);
+                        let refreshed = self.config.profiles.active_profile_mut();
+                        refreshed.macro_bindings = bindings;
+                        refreshed.discard_unmapped_macros();
                     }
                 } else {
                     self.config.profiles.show_mouse(settings);
@@ -308,6 +321,10 @@ impl AttackSharkApp {
     // Only a validated, transient snapshot is eligible for a direct edit.
     // A failed, disabled or unsupported read leaves the local profile offline.
     fn apply_current_configuration(&mut self) {
+        self.config
+            .profiles
+            .active_profile_mut()
+            .discard_unmapped_macros();
         if self.config.profiles.mouse.is_some() {
             self.send_request(WriteRequest::Profile);
         } else {
@@ -342,6 +359,85 @@ impl AttackSharkApp {
         }
     }
 
+    fn write_macro(
+        &mut self,
+        id: u64,
+        button: usize,
+        item: DeviceMacro,
+    ) -> anyhow::Result<(String, Verification)> {
+        let local = self.config.profiles.mouse.is_none();
+        let active = self.config.profiles.active_profile();
+        let next = active.with_macro(button, &item)?;
+        if local {
+            // 0x08 replaces every assignment. Check every sequence before
+            // sending even the first report for the requested button.
+            next.check_upload()?;
+        }
+        let mut buttons = active.buttons.clone();
+        let result = self
+            .device
+            .assign_macro_for(&mut buttons, button, &item, Some(id))
+            .and_then(|mapping| {
+                // A live edit must leave unrelated, device-only blocks alone.
+                if local {
+                    self.device
+                        .upload_bindings_for(&next.macro_bindings, Some(button), id)?;
+                }
+                Ok(mapping)
+            });
+        let mapping = result.inspect_err(|_| self.incomplete_upload = true)?;
+        *self.config.profiles.active_profile_mut() = next;
+        self.save_pending |= local;
+        Ok((
+            format!("Macro sent to button {button}. Sequence unverified."),
+            Verification::Buttons(mapping),
+        ))
+    }
+
+    fn write_settings(&mut self, id: u64, reset: bool) -> anyhow::Result<(String, Verification)> {
+        let local = self.config.profiles.mouse.is_none();
+        let active = self.config.profiles.active_profile();
+        let profile = if reset {
+            Profile {
+                name: active.name.clone(),
+                id: active.id.clone(),
+                ..Default::default()
+            }
+        } else {
+            active.clone()
+        };
+        if local {
+            profile.check_upload()?;
+        }
+        let burst = ApplyBurst::build(
+            &profile.sensor,
+            &profile.power,
+            profile.polling_rate,
+            &profile.buttons,
+        )?;
+        let uploaded = local && !profile.macro_bindings.is_empty();
+        self.device
+            .send_burst_for(&burst, Some(id))
+            .and_then(|()| {
+                if uploaded {
+                    self.device
+                        .upload_bindings_for(&profile.macro_bindings, None, id)?;
+                }
+                Ok(())
+            })
+            .inspect_err(|_| self.incomplete_upload |= uploaded)?;
+        if reset {
+            self.config.profiles.mouse = Some(profile);
+            self.dpi_panel.text_buffers.clear();
+        }
+        let message = if uploaded {
+            "Settings sent. Macro sequences unverified."
+        } else {
+            "Settings sent to the mouse."
+        };
+        Ok((message.to_owned(), Verification::Settings(burst, uploaded)))
+    }
+
     fn send_request(&mut self, request: WriteRequest) {
         let Some(id) = self.connection_id else { return };
         if self.config.load_error().is_some()
@@ -353,45 +449,15 @@ impl AttackSharkApp {
             return;
         }
 
+        if self.config.profiles.mouse.is_none() && self.save_error.is_some() {
+            self.set_status("Resolve the local save error before applying this profile.");
+            return;
+        }
+
         let result = match request {
-            WriteRequest::Macro { button, item } => {
-                let buttons = &mut self.config.profiles.active_profile_mut().buttons;
-                self.device
-                    .assign_macro_for(buttons, button, &item, Some(id))
-                    .map(|mapping| {
-                        (
-                            format!("Macro sent to button {button}."),
-                            Verification::Buttons(mapping),
-                        )
-                    })
-            }
-            WriteRequest::Profile | WriteRequest::ResetMouse => {
-                let mut profile = self.config.profiles.active_profile().clone();
-                if matches!(request, WriteRequest::ResetMouse) {
-                    profile = crate::profiles::Profile {
-                        name: profile.name,
-                        id: profile.id,
-                        ..Default::default()
-                    };
-                }
-                ApplyBurst::build(
-                    &profile.sensor,
-                    &profile.power,
-                    profile.polling_rate,
-                    &profile.buttons,
-                )
-                .and_then(|burst| {
-                    self.device.send_burst_for(&burst, Some(id))?;
-                    if matches!(request, WriteRequest::ResetMouse) {
-                        self.config.profiles.mouse = Some(profile);
-                        self.dpi_panel.text_buffers.clear();
-                    }
-                    Ok((
-                        "Settings sent to the mouse.".to_owned(),
-                        Verification::Settings(burst),
-                    ))
-                })
-            }
+            WriteRequest::Macro { button, item } => self.write_macro(id, button, item),
+            WriteRequest::Profile => self.write_settings(id, false),
+            WriteRequest::ResetMouse => self.write_settings(id, true),
         };
         match result {
             Ok((message, check)) => {
@@ -399,7 +465,6 @@ impl AttackSharkApp {
                     self.verification = Some(check);
                 }
                 self.set_status(message);
-                self.save_pending |= self.config.profiles.mouse.is_none();
             }
             Err(e) => {
                 // A failed or partial write must not seed the next automatic burst.
@@ -503,6 +568,17 @@ impl AttackSharkApp {
                     ui.label(error);
                     if ui.button("Retry save").clicked() {
                         self.save_pending = true;
+                    }
+                });
+            });
+        }
+        if self.incomplete_upload {
+            egui::TopBottomPanel::bottom("incomplete_macro").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Macro upload did not finish.");
+                    ui.label("Buttons may run old or incomplete sequences. Reapply the intended macros before use.");
+                    if ui.button("Dismiss").clicked() {
+                        self.incomplete_upload = false;
                     }
                 });
             });
@@ -679,6 +755,11 @@ impl AttackSharkApp {
                 &mut self.buttons_panel.open_macro_dialog,
                 &mut self.config.macros,
                 &mut self.buttons_panel.pending_macro_upload,
+                if self.config.profiles.mouse.is_some() {
+                    None
+                } else {
+                    Some(self.config.profiles.active_profile_mut())
+                },
             );
         }
 

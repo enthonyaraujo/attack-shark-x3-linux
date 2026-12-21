@@ -175,3 +175,30 @@ fn removing_a_key_from_a_chord_removes_its_matching_event() {
         assert_eq!(item.events, [MacroEvent::press(5), MacroEvent::release(5)]);
     }
 }
+
+#[test]
+fn refuse_unmatched_duplicate_or_broken_profile_sequences() {
+    use crate::profiles::MacroBinding;
+    let binding = MacroBinding {
+        button: 5,
+        sequence: MacroItem::default().to_device_macro(),
+    };
+    rejects_change(|c| c.profiles.profiles[0].macro_bindings.push(binding.clone()));
+    rejects_change(|c| {
+        let profile = &mut c.profiles.profiles[0];
+        profile.buttons.button5_backward = ButtonAction::Macro { slot: 8 };
+        profile.macro_bindings = vec![binding.clone(), binding.clone()];
+    });
+    rejects_change(|c| {
+        let profile = &mut c.profiles.profiles[0];
+        profile.buttons.button5_backward = ButtonAction::Macro { slot: 8 };
+        profile.macro_bindings.push(binding.clone());
+        profile.macro_bindings[0].sequence.events.clear();
+    });
+    rejects_change(|c| {
+        c.profiles.profiles[0].macro_bindings.push(MacroBinding {
+            button: 0,
+            ..binding
+        });
+    });
+}

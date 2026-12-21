@@ -549,3 +549,224 @@ fn macro_library_edits_schedule_a_local_save_without_an_upload() {
     assert!(app.config.macros[1].events.is_empty());
     assert!(handle.writes.borrow().is_empty());
 }
+
+fn key_macro(key: u8) -> DeviceMacro {
+    use crate::macros::MacroEvent;
+    DeviceMacro {
+        name: format!("Key {key}"),
+        events: vec![MacroEvent::press(key), MacroEvent::release(key)],
+        ..DeviceMacro::default()
+    }
+}
+
+#[test]
+fn saved_profiles_restore_their_own_sequences_in_the_same_block() {
+    for pid in [PRODUCT_ID_24G, crate::protocol::PRODUCT_ID_WIRED] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (mut app, handle) = app_with_mouse(pid);
+        app.config.auto_connect = false;
+        let ctx = egui::Context::default();
+        for (index, key) in [(0, 4), (1, 5)] {
+            app.config.profiles.active_index = index;
+            let item = &mut app.config.macros[0];
+            item.events = key_macro(key).events;
+            item.repeat_count = key;
+            item.delay_ms = u32::from(key) * 10;
+            click(&mut app, &ctx, "Macro Manager");
+            click(&mut app, &ctx, "Save to profile");
+            assert!(app.save_pending);
+            assert!(handle.writes.borrow().is_empty());
+            assert_eq!(app.config.profiles.active_profile().macro_bindings.len(), 1);
+        }
+        app.config.macros.clear();
+        app.config.save_to(&path).unwrap();
+        app.config = AppConfig::load_from(&path);
+        assert!(app.config.load_error().is_none());
+        for (label, key) in [
+            ("Profile 1", 4),
+            ("Profile 2 (Gaming)", 5),
+            ("Profile 1", 4),
+        ] {
+            click(&mut app, &ctx, label);
+            click(&mut app, &ctx, "Apply profile…");
+            assert!(handle.writes.borrow().is_empty());
+            click(&mut app, &ctx, "Replace settings");
+            let writes = handle.writes.take();
+            assert_eq!(
+                writes.iter().map(|p| p[0]).collect::<Vec<_>>(),
+                [12, 4, 5, 6, 8, 9, 9, 9]
+            );
+            assert_eq!(&writes[4][24..27], &[18, 0, 8]);
+            let mut expected = key_macro(key);
+            expected.repeat_count = key;
+            expected.delay_ms = u32::from(key) * 10;
+            let block = [&writes[5][4..], &writes[6][4..], &writes[7][4..12]].concat();
+            assert_eq!(block, expected.build_block().unwrap());
+            assert_eq!(&writes[7][2..4], &[8, 2]);
+            assert_eq!(writes[7][1], if pid == PRODUCT_ID_24G { 12 } else { 64 });
+        }
+    }
+}
+
+#[test]
+fn unresolved_local_mappings_block_all_writes_until_explicitly_bound() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "+");
+    app.config.validate().unwrap();
+    click(&mut app, &ctx, "Apply profile…");
+    click(&mut app, &ctx, "Replace settings");
+    assert!(app.confirmation.is_some());
+    click(&mut app, &ctx, "Cancel");
+    app.send_request(WriteRequest::Profile);
+    app.request_macro(0, 4);
+    app.confirm_write(true);
+    assert!(handle.writes.borrow().is_empty());
+    assert!(app.status_message.as_ref().unwrap().0.contains("Button 5"));
+    app.request_macro(0, 5);
+    app.confirm_write(true);
+    assert_eq!(handle.writes.borrow().len(), 5);
+    assert!(app.config.profiles.active_profile().check_upload().is_ok());
+}
+
+#[test]
+fn assigning_from_a_local_profile_restores_other_shared_blocks() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    app.config.profiles.profiles[0] = Profile::default().with_macro(4, &key_macro(4)).unwrap();
+    app.request_macro(0, 5);
+    app.confirm_write(true);
+    let writes = handle.writes.borrow();
+    assert_eq!(writes.len(), 8);
+    assert_eq!(&writes[1][21..27], &[18, 0, 7, 18, 0, 8]);
+    assert_eq!((writes[2][2], writes[2][31]), (8, 6));
+    assert_eq!((writes[5][2], writes[5][31]), (7, 4));
+    assert_eq!(app.config.profiles.active_profile().macro_bindings.len(), 2);
+}
+
+#[test]
+fn interrupted_assignment_never_publishes_partial_local_changes_or_retries() {
+    for pid in [PRODUCT_ID_24G, crate::protocol::PRODUCT_ID_WIRED] {
+        for failure in 2..=8 {
+            let (mut app, handle) = app_with_mouse(pid);
+            app.config.profiles.profiles[0] = Profile::default()
+                .with_macro(4, &key_macro(4))
+                .unwrap()
+                .with_macro(5, &key_macro(5))
+                .unwrap();
+            let original = toml::to_string(&app.config).unwrap();
+            handle.fail_on_write.set(Some(failure));
+            app.request_macro(0, 5);
+            app.confirm_write(true);
+            assert_eq!(toml::to_string(&app.config).unwrap(), original);
+            assert!(app.verification.is_none() && app.confirmation.is_none());
+            assert!(!app.save_pending);
+            assert!(app.incomplete_upload);
+            app.confirm_write(true);
+            assert_eq!(handle.writes.borrow().len(), failure);
+        }
+    }
+}
+
+#[test]
+fn interrupted_profile_upload_stops_before_later_macros_and_keeps_the_profile() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    app.config.profiles.profiles[0] = Profile::default()
+        .with_macro(4, &key_macro(4))
+        .unwrap()
+        .with_macro(5, &key_macro(5))
+        .unwrap();
+    let original = toml::to_string(&app.config).unwrap();
+    handle.fail_on_write.set(Some(6));
+    app.send_request(WriteRequest::Profile);
+    assert_eq!(handle.writes.borrow().len(), 6);
+    assert_eq!(handle.writes.borrow()[5][2], 7);
+    assert_eq!(toml::to_string(&app.config).unwrap(), original);
+    assert!(app.incomplete_upload);
+    assert!(app.verification.is_none());
+}
+
+#[test]
+fn interrupted_live_upload_invalidates_snapshot_and_shows_persistent_warning() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    handle.fail_on_write.set(Some(3));
+    app.request_macro(0, 4);
+    assert!(app.config.profiles.mouse.is_none());
+    assert!(app.incomplete_upload);
+    app.apply_current_configuration();
+    let output = frame(&mut app, &egui::Context::default(), vec![]);
+    assert!(output.shapes.iter().any(
+        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Macro upload did not finish.")
+    ));
+    assert_eq!(handle.writes.borrow().len(), 3);
+}
+
+#[test]
+fn live_edits_do_not_reupload_sequences_or_guess_unknown_blocks() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.request_macro(0, 4);
+    app.finish_read(Ok(snapshot(&app)));
+    assert_eq!(handle.writes.borrow().len(), 5);
+    assert_eq!(app.config.profiles.active_profile().macro_bindings.len(), 1);
+    app.config.profiles.active_profile_mut().polling_rate = PollingRate::Hz500;
+    app.apply_current_configuration();
+    app.finish_read(Ok(snapshot(&app)));
+    assert_eq!(handle.writes.borrow().len(), 10);
+    assert_eq!(handle.writes.borrow()[9][0], 8);
+    let index = app.config.profiles.add_profile("Copy".into());
+    let copied = &app.config.profiles.profiles[index];
+    assert_eq!(copied.macro_bindings[0].button, 4);
+    assert!(copied
+        .check_upload()
+        .unwrap_err()
+        .to_string()
+        .contains("Button 5"));
+    app.config
+        .profiles
+        .active_profile_mut()
+        .buttons
+        .button4_forward = crate::buttons::ButtonAction::Forward;
+    app.apply_current_configuration();
+    assert!(app
+        .config
+        .profiles
+        .active_profile()
+        .macro_bindings
+        .is_empty());
+    app.config.validate().unwrap();
+    assert_eq!(handle.writes.borrow().len(), 10);
+}
+
+#[test]
+fn failed_local_save_blocks_profile_and_macro_writes_until_resolved() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    app.save_error = Some("Config file changed outside this window".into());
+    app.request_macro(0, 4);
+    app.confirm_write(true);
+    app.send_request(WriteRequest::Profile);
+    assert!(handle.writes.borrow().is_empty());
+    assert!(!app.incomplete_upload);
+    app.save_error = None;
+    app.send_request(WriteRequest::Profile);
+    assert_eq!(handle.writes.borrow().len(), 5);
+}
+
+#[test]
+fn invalid_later_block_prevents_even_the_initial_button_assignment() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let mut profile = Profile::default()
+        .with_macro(4, &key_macro(4))
+        .unwrap()
+        .with_macro(5, &key_macro(5))
+        .unwrap();
+    profile.macro_bindings[1].sequence.events.pop();
+    app.config.profiles.profiles[0] = profile;
+    app.request_macro(0, 4);
+    app.confirm_write(true);
+    app.send_request(WriteRequest::Profile);
+    assert!(handle.writes.borrow().is_empty());
+    assert!(!app.incomplete_upload);
+}

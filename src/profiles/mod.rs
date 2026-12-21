@@ -1,9 +1,18 @@
 //! Profile configuration and management.
 
-use crate::protocol::{
-    buttons::ButtonConfig, constants::PollingRate, power::PowerConfig, sensor::SensorConfig,
-};
+use crate::protocol::buttons::{button_hardware_macro_block, ButtonAction, ButtonConfig};
+use crate::protocol::{build_buttons_report, DeviceMacro, PollingRate, PowerConfig, SensorConfig};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+
+/// A hardware block is shared by all profiles. Keep the assigned sequence
+/// independent of subsequent edits or deletions in the macro library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MacroBinding {
+    pub button: usize,
+    pub sequence: DeviceMacro,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +23,8 @@ pub struct Profile {
     pub power: PowerConfig,
     pub polling_rate: PollingRate,
     pub buttons: ButtonConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macro_bindings: Vec<MacroBinding>,
 }
 
 impl Default for Profile {
@@ -25,7 +36,73 @@ impl Default for Profile {
             power: PowerConfig::default(),
             polling_rate: PollingRate::Hz1000,
             buttons: ButtonConfig::default(),
+            macro_bindings: Vec::new(),
         }
+    }
+}
+
+impl Profile {
+    pub(crate) fn with_macro(&self, button: usize, sequence: &DeviceMacro) -> Result<Self> {
+        let slot = button_hardware_macro_block(button).context("Invalid button")?;
+        let mut next = self.clone();
+        *next.buttons.action_mut(button).context("Invalid button")? = ButtonAction::Macro { slot };
+        next.macro_bindings.retain(|b| b.button != button);
+        next.macro_bindings.push(MacroBinding {
+            button,
+            sequence: sequence.clone(),
+        });
+        build_buttons_report(&next.buttons)?;
+        next.validate_bindings()?;
+        Ok(next)
+    }
+
+    pub(crate) fn discard_unmapped_macros(&mut self) {
+        let actions = self.buttons.actions();
+        self.macro_bindings.retain(|binding| {
+            matches!(
+                binding.button.checked_sub(1).and_then(|i| actions.get(i)),
+                Some(ButtonAction::Macro { .. })
+            )
+        });
+    }
+
+    // Older profiles and snapshots read via 0xA0 have mappings without data.
+    // Keep those editable locally, but never infer a sequence from a slot.
+    pub(crate) fn validate_bindings(&self) -> Result<()> {
+        let mut seen = [false; 5];
+        for binding in &self.macro_bindings {
+            let button = binding.button;
+            let slot = button_hardware_macro_block(button).context("Invalid bound button")?;
+            ensure!(!seen[button - 1], "Duplicate macro for button {button}");
+            seen[button - 1] = true;
+            ensure!(
+                self.buttons.actions()[button - 1] == ButtonAction::Macro { slot },
+                "Macro does not match button {button}"
+            );
+            ensure!(
+                !binding.sequence.name.trim().is_empty(),
+                "Empty bound macro name"
+            );
+            binding
+                .sequence
+                .build_block()
+                .with_context(|| format!("Invalid macro for button {button}"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_upload(&self) -> Result<()> {
+        self.validate_bindings()?;
+        for (i, action) in self.buttons.actions().into_iter().enumerate() {
+            let button = i + 1;
+            if matches!(action, ButtonAction::Macro { .. }) {
+                ensure!(
+                    self.macro_bindings.iter().any(|b| b.button == button),
+                    "Button {button} has no saved sequence. Use Save to profile in Macro Manager or remap the button."
+                );
+            }
+        }
+        Ok(())
     }
 }
 
@@ -69,6 +146,7 @@ impl ProfileManager {
             power: settings.power,
             polling_rate: settings.polling_rate,
             buttons: settings.buttons,
+            macro_bindings: Vec::new(),
         });
     }
 

@@ -89,6 +89,7 @@ impl AppConfig {
                 i + 1
             );
             ApplyBurst::build(&p.sensor, &p.power, p.polling_rate, &p.buttons)
+                .and_then(|_| p.validate_bindings())
                 .with_context(|| format!("Invalid profile {}", i + 1))?;
         }
         ids.clear();

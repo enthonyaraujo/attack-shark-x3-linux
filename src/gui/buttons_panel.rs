@@ -329,7 +329,7 @@ impl ButtonsPanel {
             });
 
         if confirmed {
-            if let Some(slot) = button_action_mut(btn_cfg, editor.button_idx) {
+            if let Some(slot) = btn_cfg.action_mut(editor.button_idx) {
                 *slot = ButtonAction::KeyboardShortcut {
                     modifiers: editor.modifiers,
                     key: editor.key,
@@ -443,17 +443,6 @@ impl ButtonsPanel {
         } else if keep_open {
             self.macro_picker = Some(picker);
         }
-    }
-}
-
-fn button_action_mut(btn_cfg: &mut ButtonConfig, idx: usize) -> Option<&mut ButtonAction> {
-    match idx {
-        1 => Some(&mut btn_cfg.button1_left),
-        2 => Some(&mut btn_cfg.button2_right),
-        3 => Some(&mut btn_cfg.button3_middle),
-        4 => Some(&mut btn_cfg.button4_forward),
-        5 => Some(&mut btn_cfg.button5_backward),
-        _ => None,
     }
 }
 

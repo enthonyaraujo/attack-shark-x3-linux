@@ -1,6 +1,6 @@
 //! Confirm a full replacement from a local profile or a reset of the mouse.
 use super::{egui, Color32, Vec2, COLOR_ACCENT_RED};
-use crate::macros::DeviceMacro;
+use crate::macros::{DeviceMacro, PlaybackMode};
 use crate::profiles::Profile;
 
 pub(super) enum WriteRequest {
@@ -21,11 +21,13 @@ impl WriteRequest {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.set_width(390.0);
+                let mut can_submit = true;
                 let action = match self {
                     Self::Profile => {
                         ui.strong(format!("Apply “{}” to the mouse?", profile.name));
                         ui.label("This replaces DPI, sensor options, power, polling rate and all button assignments on the mouse.");
                         profile_summary(ui, profile);
+                        can_submit = macro_summary(ui, profile);
                         "Replace settings"
                     }
                     Self::ResetMouse => {
@@ -36,9 +38,16 @@ impl WriteRequest {
                     Self::Macro { button, item } => {
                         ui.strong(format!("Assign “{}” to button {button}?", item.name));
                         ui.label(format!(
-                            "This replaces the macro on button {button} and takes all other button assignments from “{}”. DPI, power and polling rate stay unchanged.",
+                            "This replaces all button assignments using “{}”. DPI, power and polling rate stay unchanged.",
                             profile.name
                         ));
+                        can_submit = match profile.with_macro(*button, item) {
+                            Ok(next) => macro_summary(ui, &next),
+                            Err(error) => {
+                                ui.label(error.to_string());
+                                false
+                            }
+                        };
                         "Replace buttons & upload"
                     }
                 };
@@ -49,7 +58,7 @@ impl WriteRequest {
                     }
                     let replace = egui::Button::new(egui::RichText::new(action).color(Color32::WHITE))
                         .fill(COLOR_ACCENT_RED);
-                    if ui.add(replace).clicked() {
+                    if ui.add_enabled(can_submit, replace).clicked() {
                         answer = Some(true);
                     }
                 });
@@ -59,6 +68,46 @@ impl WriteRequest {
         }
         answer
     }
+}
+
+fn macro_summary(ui: &mut egui::Ui, profile: &Profile) -> bool {
+    if let Err(error) = profile.check_upload() {
+        ui.strong(error.to_string());
+        return false;
+    }
+    if !profile.macro_bindings.is_empty() {
+        ui.separator();
+        ui.strong("These sequences replace the shared macros on the mouse");
+        for binding in &profile.macro_bindings {
+            let item = &binding.sequence;
+            let playback = match item.mode {
+                PlaybackMode::Fixed => format!("{}×", item.repeat_count),
+                PlaybackMode::UntilKey => "until key press".into(),
+                PlaybackMode::WhileHeld => "while held".into(),
+            };
+            ui.add(
+                egui::Label::new(format!(
+                    "Button {} · {playback} · {} events · {} ms · {}",
+                    binding.button,
+                    item.events.len(),
+                    item.delay_ms,
+                    item.name
+                ))
+                .truncate(),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(&item.name);
+                ui.horizontal_wrapped(|ui| {
+                    for event in &item.events {
+                        let key = crate::protocol::buttons::hid_key_name(event.hid_usage);
+                        let action = if event.is_release { "↑" } else { "↓" };
+                        ui.label(format!("{key}{action}"));
+                    }
+                });
+            });
+        }
+    }
+    true
 }
 
 fn profile_summary(ui: &mut egui::Ui, profile: &Profile) {

@@ -36,7 +36,7 @@ A native, independent, and open-source **Rust** implementation for complete conf
 - **Hardware Macros**:
   - In **Macro Manager**, select a button and choose **Fixed count** (1–255 runs), **Until a key is pressed**, or **While held**.
   - Use **Assign & Upload** to send up to 25 keystrokes with a 10–1270 ms delay between events. Keep at least one left-click button.
-  - New macros default to one run. Existing macros saved with `slot = 2` retain **While held**. Reassign a macro after editing it to update the mouse.
+  - New macros default to one run. Existing macros saved with `slot = 2` retain **While held**.
 - **Profiles and Persistence**:
   - Experimental **Mouse settings** view for compatible 2.4 GHz receivers. The app reads DPI, sensor options, power, polling rate and button assignments on connection.
   - Select **+** in this view to save a separate local copy. Selecting, renaming, adding, deleting or resetting a saved profile only changes local data. Macro sequences remain local until uploaded.
@@ -61,6 +61,25 @@ deleting profiles. Give each duplicate a distinct `id` within its list,
 keeping the names and sequences. An empty sequence is a draft and cannot
 be uploaded.
 
+## Keeping different macros in each profile
+
+Select a local profile, open **Macro Manager**, choose a sequence and a button,
+then select **Save to profile**. This stores a copy on your computer without
+writing to the mouse. Editing or deleting the library entry leaves that copy
+intact. To update it, save the edited sequence to the same button again.
+
+The X3 shares each button's macro storage across profiles. **Apply profile…**
+restores the sequences saved in the selected profile. **Assign & Upload** from
+a local profile updates the selected button and restores the other assigned
+sequences. Review the list before confirming. Hover over a sequence to see its
+key presses and releases.
+
+Older profiles and copies read from the mouse may contain only a button's
+macro slot. For each missing sequence, use **Save to profile** or choose a
+different button action before applying the profile. If an upload stops,
+the mouse may have an incomplete sequence. Check the assignments and explicitly
+reapply the intended profile before using those buttons.
+
 ## Checking wireless settings
 
 Wake the X3 and disconnect the USB cable before opening the app. A successful
@@ -80,8 +99,9 @@ To replace the mouse settings with a saved profile, save any DPI edits with
 **Save DPI**, choose **Apply profile…**, review the values and select
 **Replace settings**. This replaces the full configuration, including button
 assignments. **Assign & Upload** from a local profile also asks before replacing
-the entire button table and uploading the selected macro. Cancel or press Esc to
-leave the mouse unchanged.
+the entire button table and uploading its macros. In the live **Mouse settings**
+view, this action uploads only the selected sequence. Cancel a confirmation or
+press Esc to leave the mouse unchanged.
 
 With wireless readback enabled, the app checks the settings after sending
 them. Keep the mouse active until verification finishes. If the values differ,

@@ -529,15 +529,7 @@ impl DeviceManager {
         };
         let block = button_hardware_macro_block(button).context("Invalid button")?;
         let mut next = buttons.clone();
-        let target = match button {
-            1 => &mut next.button1_left,
-            2 => &mut next.button2_right,
-            3 => &mut next.button3_middle,
-            4 => &mut next.button4_forward,
-            5 => &mut next.button5_backward,
-            _ => return Err(anyhow!("Invalid button")),
-        };
-        *target = ButtonAction::Macro { slot: block };
+        *next.action_mut(button).context("Invalid button")? = ButtonAction::Macro { slot: block };
         let mapping = build_buttons_report(&next)?;
         self.send_macro(item, block, Some(&mapping), expected)?;
         *buttons = next;
@@ -550,6 +542,26 @@ impl DeviceManager {
 
     pub fn upload_macro_to_button(&mut self, item: &DeviceMacro, block: u8) -> Result<()> {
         self.send_macro(item, block, None, None)
+    }
+
+    /// Called only after the entire local profile was checked and its button
+    /// table sent. Never retry pages on a new handle, even at the same path.
+    pub(crate) fn upload_bindings_for(
+        &mut self,
+        bindings: &[crate::profiles::MacroBinding],
+        already_sent: Option<usize>,
+        expected: u64,
+    ) -> Result<()> {
+        for binding in bindings {
+            if Some(binding.button) == already_sent {
+                continue;
+            }
+            let block = crate::protocol::buttons::button_hardware_macro_block(binding.button)
+                .context("Invalid macro target")?;
+            self.send_macro(&binding.sequence, block, None, Some(expected))
+                .with_context(|| format!("Button {} macro incomplete", binding.button))?;
+        }
+        Ok(())
     }
 
     fn send_macro(
@@ -621,6 +633,7 @@ pub(crate) mod tests {
         pub(crate) writes: RefCell<Vec<Vec<u8>>>,
         reads: RefCell<Vec<Result<Vec<u8>>>>,
         send_errors: RefCell<Vec<anyhow::Error>>,
+        pub(crate) fail_on_write: std::cell::Cell<Option<usize>>,
         feature_ids: RefCell<Vec<u8>>,
     }
 
@@ -632,6 +645,7 @@ pub(crate) mod tests {
                 writes: RefCell::new(Vec::new()),
                 reads: RefCell::new(Vec::new()),
                 send_errors: RefCell::default(),
+                fail_on_write: std::cell::Cell::default(),
                 feature_ids: RefCell::default(),
             })
         }
@@ -649,6 +663,9 @@ pub(crate) mod tests {
                 return Err(anyhow!("ioctl(SFEATURE): No such device ({})", self.0.label));
             }
             self.0.writes.borrow_mut().push(report.to_vec());
+            if self.0.fail_on_write.get() == Some(self.0.writes.borrow().len()) {
+                return Err(anyhow!("Transfer interrupted"));
+            }
             if let Some(error) = self.0.send_errors.borrow_mut().pop() {
                 return Err(error);
             }
