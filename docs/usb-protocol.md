@@ -109,7 +109,15 @@ suggested the mailbox handshake. On the tested `1D57:FA60` X3, send
 `A0 <id> <length> 00 01 00 00 00` as a feature report. Wait 500 ms,
 then read `A0` up to ten times at 100 ms intervals. When the first two
 bytes are `A0 01`, read the requested feature using **length + 2** bytes.
-A stalled SET may be retried once after 500 ms.
+
+A ready status can still precede an empty, truncated or stale response.
+Discard a frame with the wrong length, ID, declared size or profile. Check
+status again within the same ten polls. On timeout or a failed GET, the app
+waits 100 ms and requests just that report once more. Only the second
+firmware request allows up to 20 polls. A failed read-request SET can be
+retried twice at 100 ms intervals, shared across both attempts for the same
+report. A known disconnect or permission error stops the read. These retries
+never send configuration data or reopen the device.
 
 | Requested ID | Requested bytes | Returned bytes | Observed values |
 | --- | ---: | ---: | --- |
@@ -124,7 +132,22 @@ profile 1, the `10xx` signature, polling complement, sensor indicator `01`,
 six enabled DPI stages, checksums and lossless re-encoding of settings.
 Checksum offsets stay fixed. The app skips automatic readback over wired
 USB and does not fetch macro contents. A timeout leaves local settings
-available. The app can retry after wake or via **Read mouse**.
+available. Invalid data such as a bad checksum or an unknown firmware
+signature stops the read immediately. Only a valid battery report can indicate
+sleep. The app can retry after wake or via **Read mouse**.
+
+### Checking a wireless write
+
+After a successful send with automatic wireless readback enabled, the GUI
+reads a fresh snapshot on the same connection. It compares the re-encoded
+sensor, power, polling and button reports with the bytes sent. After macro
+upload it compares only the button table. Macro playback and persistence
+across a power cycle still require separate checks.
+
+A mismatch displays a warning and refreshes the live view from the receiver.
+An explicitly selected local profile stays local. A failed read invalidates the
+live view, and a reconnect discards any outstanding check. Neither condition
+replays the write. USB and `auto_connect = false` skip the check.
 
 ## 7. Hardware verification
 
@@ -132,7 +155,11 @@ available. The app can retry after wake or via **Read mouse**.
    Compare the printed values with the GUI and the polling rate measured during continuous movement.
    To exercise the background reader with the main HID handles open, close the GUI and run
    `cargo test --locked --lib read_wireless_snapshot_with_gui_handles_open -- --ignored`.
-   This read-only test passed on the FA60 receiver with the mouse awake.
+   This read-only test also polls the battery while the worker is running.
+   On the tested FA60 with firmware `0x1000`, six consecutive reads with the
+   X3 awake returned identical settings. Five took 3.02–3.13 s. One took
+   10.05 s and recovered from a transport timeout and an empty power reply.
+   The receiver can still time out even when the last battery report says awake.
 2. Open the app, verify the temporary mouse view and use **+** to copy the settings.
    Check that the original saved profile is unchanged. Test a disconnect during a read.
 3. For a separate write test, record the original side-button action and use a button

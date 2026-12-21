@@ -180,6 +180,14 @@ fn live_polling_preserves_unapplied_dpi_and_other_mouse_values() {
     assert_eq!(writes[3], expected.polling);
     assert_eq!(writes[4], expected.buttons);
     drop(writes);
+    let draft = app.dpi_panel.text_buffers.clone();
+    let confirmed = snapshot(&app);
+    assert!(app.verification.is_some());
+    app.receiver_sync.queue_result(Ok(confirmed));
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.verification.is_none());
+    assert!(app.status_message.as_ref().unwrap().0.contains("verified"));
+    assert_eq!(app.dpi_panel.text_buffers, draft);
     click(&mut app, &ctx, "Apply DPI");
     let writes = handle.writes.borrow();
     assert_eq!(writes.len(), 10);
@@ -250,6 +258,16 @@ fn local_macro_requires_confirmation_before_replacing_button_table() {
         [12, 8, 9, 9, 9]
     );
     assert_eq!(&writes[1][24..27], &[0x12, 0, 8]);
+    drop(writes);
+    let mut actual = snapshot(&app);
+    actual.polling_rate = PollingRate::Hz250;
+    app.finish_read(Ok(actual));
+    assert_eq!(
+        app.status_message.as_ref().unwrap().0,
+        "Button mapping verified. Macro sequence unverified."
+    );
+    assert!(app.config.profiles.mouse.is_none());
+    assert_eq!(handle.writes.borrow().len(), 5);
 }
 
 #[test]
@@ -349,4 +367,154 @@ fn selecting_a_saved_profile_leaves_live_mode_without_applying() {
     click(&mut app, &ctx, "Apply profile…");
     assert!(app.confirmation.is_none());
     assert!(handle.writes.borrow().is_empty());
+}
+
+fn snapshot(app: &AttackSharkApp) -> crate::device::MouseSettings {
+    let profile = app.config.profiles.active_profile();
+    crate::device::MouseSettings {
+        firmware: 0x1000,
+        polling_rate: profile.polling_rate,
+        sensor: profile.sensor.clone(),
+        power: profile.power.clone(),
+        buttons: profile.buttons.clone(),
+    }
+}
+
+#[test]
+fn verification_uses_actual_values_without_resending_or_replacing_local_data() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.apply_current_configuration();
+    let mut actual = snapshot(&app);
+    actual.polling_rate = PollingRate::Hz250;
+    app.finish_read(Ok(actual));
+    assert!(app.status_message.as_ref().unwrap().0.contains("differ"));
+    assert_eq!(snapshot(&app).polling_rate, PollingRate::Hz250);
+    assert_eq!(
+        app.config.profiles.profiles[0].polling_rate,
+        PollingRate::Hz1000
+    );
+    assert_eq!(handle.writes.borrow().len(), 5);
+}
+
+#[test]
+fn failed_verification_prevents_future_automatic_writes() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.apply_current_configuration();
+    app.apply_current_configuration();
+    assert_eq!(handle.writes.borrow().len(), 5);
+    app.receiver_sync
+        .queue_result(Err(anyhow::anyhow!("timeout")));
+    frame(&mut app, &egui::Context::default(), vec![]);
+    assert!(app.receiver_sync.failed);
+    assert!(!app.reading_mouse());
+    assert!(app
+        .status_message
+        .as_ref()
+        .unwrap()
+        .0
+        .contains("unverified"));
+    assert!(app.config.profiles.mouse.is_none());
+    app.apply_current_configuration();
+    assert_eq!(handle.writes.borrow().len(), 5);
+}
+
+#[test]
+fn only_verify_when_wireless_reads_are_enabled() {
+    for (pid, enabled) in [
+        (PRODUCT_ID_24G, false),
+        (crate::protocol::PRODUCT_ID_WIRED, true),
+        (PRODUCT_ID_24G, true),
+    ] {
+        let (mut app, handle) = app_with_mouse(pid);
+        app.config.auto_connect = enabled;
+        app.send_request(WriteRequest::Profile);
+        assert_eq!(app.verification.is_some(), enabled && pid == PRODUCT_ID_24G);
+        if app.verification.is_some() {
+            app.finish_read(Ok(snapshot(&app)));
+            assert!(app.config.profiles.mouse.is_none());
+        }
+        assert_eq!(handle.writes.borrow().len(), 5);
+    }
+}
+
+#[test]
+fn disconnect_cancels_verification_and_does_not_claim_sleep() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.apply_current_configuration();
+    assert!(app.verification.is_some());
+    app.receiver_sync.queue_result(Ok(snapshot(&app)));
+    app.device = DeviceManager::default();
+    let result = frame(&mut app, &egui::Context::default(), vec![]);
+    assert!(app.verification.is_none());
+    assert!(app.config.profiles.mouse.is_none());
+    assert!(result
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Disconnected")));
+    assert_eq!(handle.writes.borrow().len(), 5);
+}
+
+#[test]
+fn a_read_failure_alone_does_not_indicate_sleep() {
+    let (mut app, _) = app_with_mouse(PRODUCT_ID_24G);
+    app.receiver_sync.observe(app.device.wireless_path(), false);
+    app.receiver_sync.use_local();
+    app.receiver_sync.failed = true;
+    let ctx = egui::Context::default();
+    for (awake, message) in [(1, "Could not read"), (0, "Mouse asleep")] {
+        app.device.battery_status = crate::protocol::BatteryStatus::parse(&[3, 16, 64, awake, 8]);
+        let result = frame(&mut app, &ctx, vec![]);
+        assert!(result.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().starts_with(message))
+        ));
+        assert_eq!(
+            result.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Device Sleep!")
+            ),
+            awake == 0
+        );
+    }
+}
+
+#[test]
+fn macro_mapping_mismatch_does_not_retry_upload() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    let original = snapshot(&app);
+    app.request_macro(0, 4);
+    app.receiver_sync.queue_result(Ok(original.clone()));
+    frame(&mut app, &egui::Context::default(), vec![]);
+    assert_eq!(snapshot(&app), original);
+    assert!(app
+        .status_message
+        .as_ref()
+        .unwrap()
+        .0
+        .contains("mapping differs"));
+    assert_eq!(handle.writes.borrow().len(), 5);
+}
+
+#[test]
+fn verify_encoded_values_after_rounding() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    show_mouse(&mut app);
+    app.config
+        .profiles
+        .active_profile_mut()
+        .power
+        .key_debounce_ms = 9;
+    app.apply_current_configuration();
+    let mut actual = snapshot(&app);
+    actual.power.key_debounce_ms = 8;
+    app.receiver_sync.queue_result(Ok(actual.clone()));
+    frame(&mut app, &egui::Context::default(), vec![]);
+    assert_eq!(
+        app.status_message.as_ref().unwrap().0,
+        "Mouse settings verified."
+    );
+    assert_eq!(snapshot(&app), actual);
+    assert_eq!(handle.writes.borrow().len(), 5);
 }

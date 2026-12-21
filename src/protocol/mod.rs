@@ -20,6 +20,7 @@ pub use sensor::{SensorConfig, build_sensor_report};
 use anyhow::Result;
 
 /// A full set of packets ready to be transmitted to the mouse in the documented sequence
+#[derive(PartialEq, Eq)]
 pub struct ApplyBurst {
     pub commit: [u8; LEN_REPORT_COMMIT],
     pub sensor: [u8; LEN_REPORT_SENSOR],

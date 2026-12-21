@@ -506,8 +506,14 @@ impl DeviceManager {
     }
 
     /// Stage the mapping in memory. Publish it locally only after the last page succeeds.
-    pub fn assign_macro(&mut self, buttons: &mut crate::protocol::ButtonConfig, button: usize, item: &DeviceMacro) -> Result<()> {
+    pub fn assign_macro(
+        &mut self,
+        buttons: &mut crate::protocol::ButtonConfig,
+        button: usize,
+        item: &DeviceMacro,
+    ) -> Result<()> {
         self.assign_macro_for(buttons, button, item, None)
+            .map(|_| ())
     }
 
     pub(crate) fn assign_macro_for(
@@ -516,8 +522,11 @@ impl DeviceManager {
         button: usize,
         item: &DeviceMacro,
         expected: Option<u64>,
-    ) -> Result<()> {
-        use crate::protocol::{buttons::{button_hardware_macro_block, ButtonAction}, build_buttons_report};
+    ) -> Result<[u8; LEN_REPORT_BUTTONS]> {
+        use crate::protocol::{
+            build_buttons_report,
+            buttons::{button_hardware_macro_block, ButtonAction},
+        };
         let block = button_hardware_macro_block(button).context("Invalid button")?;
         let mut next = buttons.clone();
         let target = match button {
@@ -532,7 +541,7 @@ impl DeviceManager {
         let mapping = build_buttons_report(&next)?;
         self.send_macro(item, block, Some(&mapping), expected)?;
         *buttons = next;
-        Ok(())
+        Ok(mapping)
     }
 
     pub fn upload_macro(&mut self, dev_macro: &DeviceMacro) -> Result<()> {
@@ -1093,6 +1102,7 @@ pub(crate) mod tests {
             state.borrow_mut().devices.remove(0);
             let result = if is_macro {
                 mgr.assign_macro_for(&mut buttons, 4, &item, Some(target))
+                    .map(|_| ())
             } else {
                 mgr.send_burst_for(&sample_burst(), Some(target))
             };

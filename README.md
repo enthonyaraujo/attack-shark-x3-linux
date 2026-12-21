@@ -57,7 +57,10 @@ the mouse requires confirmation.
 
 **Local profile** appears on wired USB, after a failed read, when you select a
 saved profile or when `auto_connect = false`. Edits stay on this computer.
-Use **Read mouse** when available to return to the wireless settings.
+If the receiver stops responding, move the mouse and choose **Read mouse**.
+A timeout alone does not mean the mouse is asleep. The app shows **Device
+Sleep!** only when the receiver reports sleep and can retry a failed read
+when the mouse wakes.
 
 To replace the mouse settings with a saved profile, save any DPI edits with
 **Save DPI**, choose **Apply profile…**, review the values and select
@@ -65,6 +68,12 @@ To replace the mouse settings with a saved profile, save any DPI edits with
 assignments. **Assign & Upload** from a local profile also asks before replacing
 the entire button table and uploading the selected macro. Cancel or press Esc to
 leave the mouse unchanged.
+
+With wireless readback enabled, the app checks the settings after sending
+them. Keep the mouse active until verification finishes. If the values differ,
+the live view shows what the receiver returned. A failed check leaves edits
+local. The app never resends changes to resolve a mismatch. For macros, it
+can verify the button assignment only. Test the sequence separately.
 
 To diagnose the receiver from a source checkout, close the GUI and run
 

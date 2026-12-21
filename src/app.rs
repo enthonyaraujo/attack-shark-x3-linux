@@ -9,12 +9,49 @@ mod confirmation;
 use confirmation::WriteRequest;
 
 use crate::config::AppConfig;
-use crate::device::{sync::ReceiverSync, ConnectionType, DeviceManager};
+use crate::device::{sync::ReceiverSync, ConnectionType, DeviceManager, MouseSettings};
 use crate::gui::{profiles_panel::ProfileChange, *};
-use crate::protocol::ApplyBurst;
 use crate::permissions::PermissionSetup;
+use crate::protocol::{build_buttons_report, ApplyBurst, LEN_REPORT_BUTTONS};
 use crate::tray::{AttackSharkTray, TrayEvent, TrayService};
 use crate::window::WindowState;
+
+// Compare the encoded reports so rounding to supported values is consistent.
+// A button mapping is readable, but the macro sequence itself is not.
+enum Verification {
+    Settings(ApplyBurst),
+    Buttons([u8; LEN_REPORT_BUTTONS]),
+}
+
+impl Verification {
+    fn check(&self, settings: &MouseSettings) -> &'static str {
+        match self {
+            Self::Settings(expected) => {
+                let actual = ApplyBurst::build(
+                    &settings.sensor,
+                    &settings.power,
+                    settings.polling_rate,
+                    &settings.buttons,
+                );
+                if actual.as_ref().is_ok_and(|data| data == expected) {
+                    "Mouse settings verified."
+                } else {
+                    "Mouse settings differ from the values sent. Check the mouse before retrying."
+                }
+            }
+            Self::Buttons(expected) => {
+                if build_buttons_report(&settings.buttons)
+                    .as_ref()
+                    .is_ok_and(|data| data == expected)
+                {
+                    "Button mapping verified. Macro sequence unverified."
+                } else {
+                    "Button mapping differs from the values sent. Macro sequence unverified."
+                }
+            }
+        }
+    }
+}
 
 pub struct AttackSharkApp {
     config: AppConfig,
@@ -23,6 +60,7 @@ pub struct AttackSharkApp {
     receiver_sync: ReceiverSync,
     connection_id: Option<u64>,
     confirmation: Option<WriteRequest>,
+    verification: Option<Verification>,
     buttons_panel: ButtonsPanel,
     profiles_panel: ProfilesPanel,
     mouse_view: MouseView,
@@ -65,6 +103,7 @@ impl AttackSharkApp {
             save_pending: false,
             connection_id: device.connection_id(),
             confirmation: None,
+            verification: None,
             device,
             receiver_sync: ReceiverSync::default(),
             buttons_panel: ButtonsPanel::default(),
@@ -137,8 +176,51 @@ impl AttackSharkApp {
         self.profiles_panel.editing_name = None;
     }
 
+    fn reading_mouse(&self) -> bool {
+        self.receiver_sync.busy() || self.verification.is_some()
+    }
+
+    fn finish_read(&mut self, result: anyhow::Result<MouseSettings>) {
+        let verification = self.verification.take();
+        match result {
+            Ok(settings) => {
+                if let Some(check) = verification {
+                    self.set_status(check.check(&settings));
+                    // Keep an explicitly selected local profile local. Refresh the
+                    // live view from the device without dropping unrelated DPI edits.
+                    if let Some(live) = &self.config.profiles.mouse {
+                        if live.sensor.dpi_stages != settings.sensor.dpi_stages
+                            || live.sensor.active_stage != settings.sensor.active_stage
+                        {
+                            self.dpi_panel.text_buffers.clear();
+                        }
+                        self.config.profiles.show_mouse(settings);
+                    }
+                } else {
+                    self.config.profiles.show_mouse(settings);
+                    self.reset_editors();
+                    self.set_status("Loaded settings from the mouse.");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("Wireless readback unavailable: {error:#}");
+                if self.config.profiles.mouse.take().is_some() {
+                    self.reset_editors();
+                }
+                if verification.is_some() {
+                    self.set_status("Changes sent but unverified. Read the mouse before retrying.");
+                } else {
+                    self.status_message = None;
+                }
+            }
+        }
+    }
+
     fn sync_mouse_settings(&mut self, ctx: &egui::Context) {
-        let path = self.device.wireless_path().filter(|_| self.config.auto_connect);
+        let path = self
+            .device
+            .wireless_path()
+            .filter(|_| self.config.auto_connect);
         let can_read = path.is_some();
         let sleeping = self.device.battery_status.is_some_and(|b| b.is_sleeping);
         let reconnected = self.connection_id != self.device.connection_id();
@@ -148,6 +230,9 @@ impl AttackSharkApp {
             self.receiver_sync.observe(None, false);
         }
         if self.receiver_sync.observe(path, sleeping) || reconnected {
+            if self.verification.take().is_some() {
+                self.set_status("Connection changed. Previous changes are unverified.");
+            }
             self.config.profiles.mouse = None;
             self.reset_editors();
         }
@@ -155,22 +240,11 @@ impl AttackSharkApp {
             self.confirmation = None;
         }
         if let Some(result) = self.receiver_sync.poll() {
-            match result {
-                Ok(settings) => {
-                    self.config.profiles.show_mouse(settings);
-                    self.reset_editors();
-                    self.set_status("Loaded settings from the mouse.");
-                }
-                Err(e) => {
-                    tracing::warn!("Wireless readback unavailable: {e:#}");
-                    self.config.profiles.mouse = None;
-                    self.status_message = None;
-                }
-            }
+            self.finish_read(result);
         }
         let mut retry = false;
         let mut apply_profile = false;
-        if self.config.profiles.mouse.is_none() && !self.receiver_sync.busy() {
+        if self.config.profiles.mouse.is_none() && !self.reading_mouse() {
             let draft = self
                 .dpi_panel
                 .has_draft(&self.config.profiles.active_profile().sensor);
@@ -180,13 +254,19 @@ impl AttackSharkApp {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Local profile");
-                    if self.receiver_sync.failed {
-                        ui.label("Could not read the mouse. Wake it and retry. Edits stay local.");
+                    if sleeping {
+                        ui.label("Mouse asleep. Move it to wake it. Edits stay local.");
+                    } else if self.receiver_sync.failed {
+                        ui.label(
+                            "Could not read mouse settings. Move the mouse and retry. Edits stay local.",
+                        );
                     } else {
                         ui.label("Edits stay on this computer until you apply the profile.");
                     }
                     if can_read {
-                        retry = ui.button("Read mouse").clicked();
+                        retry = ui
+                            .add_enabled(!sleeping, egui::Button::new("Read mouse"))
+                            .clicked();
                     }
                     apply_profile = ui
                         .add_enabled(
@@ -201,16 +281,23 @@ impl AttackSharkApp {
             });
         }
         if self.confirmation.is_none() {
-            self.receiver_sync.start(ctx, retry);
+            self.receiver_sync
+                .start(ctx, retry || self.verification.is_some());
             if apply_profile && !self.receiver_sync.busy() {
                 self.confirmation = Some(WriteRequest::Profile);
             }
         }
-        if self.receiver_sync.busy() {
+        if self.reading_mouse() {
             egui::TopBottomPanel::bottom("reading_mouse").show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Reading mouse settings…");
+                    ui.label(if sleeping {
+                        "Mouse asleep. Move it to resume reading."
+                    } else if self.verification.is_some() {
+                        "Verifying changes on the mouse…"
+                    } else {
+                        "Reading mouse settings… Move the mouse to keep it active."
+                    });
                 });
             });
         }
@@ -255,7 +342,7 @@ impl AttackSharkApp {
 
     fn send_request(&mut self, request: WriteRequest) {
         let Some(id) = self.connection_id else { return };
-        if self.receiver_sync.busy()
+        if self.reading_mouse()
             || self.device.connection_id() != Some(id)
             || self.device.battery_status.is_some_and(|b| b.is_sleeping)
         {
@@ -268,7 +355,12 @@ impl AttackSharkApp {
                 let buttons = &mut self.config.profiles.active_profile_mut().buttons;
                 self.device
                     .assign_macro_for(buttons, button, &item, Some(id))
-                    .map(|()| format!("Macro sent to button {button}."))
+                    .map(|mapping| {
+                        (
+                            format!("Macro sent to button {button}."),
+                            Verification::Buttons(mapping),
+                        )
+                    })
             }
             WriteRequest::Profile | WriteRequest::ResetMouse => {
                 let mut profile = self.config.profiles.active_profile().clone();
@@ -285,18 +377,24 @@ impl AttackSharkApp {
                     profile.polling_rate,
                     &profile.buttons,
                 )
-                .and_then(|burst| self.device.send_burst_for(&burst, Some(id)))
-                .map(|()| {
+                .and_then(|burst| {
+                    self.device.send_burst_for(&burst, Some(id))?;
                     if matches!(request, WriteRequest::ResetMouse) {
                         self.config.profiles.mouse = Some(profile);
                         self.dpi_panel.text_buffers.clear();
                     }
-                    "Settings sent to the mouse.".to_owned()
+                    Ok((
+                        "Settings sent to the mouse.".to_owned(),
+                        Verification::Settings(burst),
+                    ))
                 })
             }
         };
         match result {
-            Ok(message) => {
+            Ok((message, check)) => {
+                if self.config.auto_connect && self.device.wireless_path().is_some() {
+                    self.verification = Some(check);
+                }
                 self.set_status(message);
                 self.save_pending = true;
             }
@@ -384,7 +482,7 @@ impl eframe::App for AttackSharkApp {
 impl AttackSharkApp {
     fn show_settings(&mut self, ctx: &egui::Context) {
         self.sync_mouse_settings(ctx);
-        let reading = self.receiver_sync.busy();
+        let reading = self.reading_mouse();
         let confirming = self.confirmation.is_some();
         let live = self.config.profiles.mouse.is_some();
         let sleeping = self.device.battery_status.is_some_and(|b| b.is_sleeping);

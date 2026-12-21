@@ -94,7 +94,7 @@ impl MouseView {
                 ConnectionType::Wireless24G => "Device Connected",
                 ConnectionType::WiredUsb => "Wired Mode",
                 ConnectionType::PermissionDenied => "Access Denied",
-                ConnectionType::Disconnected => "Device Sleep!",
+                ConnectionType::Disconnected => "Disconnected",
             };
 
             let overlay_pos = Pos2::new(rect.center().x, rect.min.y + 175.0);
