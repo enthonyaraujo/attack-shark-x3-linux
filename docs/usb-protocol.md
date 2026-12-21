@@ -85,7 +85,10 @@ blocks local uploads if a button has only a macro slot. A local assignment
 sends the selected block first, followed by the other bound blocks without
 repeating `0x0C` or `0x08`. Live edits only upload the selected block.
 
-The first failed write stops the transfer. The app keeps the previous local
+On the FA60 a feature GET can stall the next SET even after several seconds.
+Only the fixed `0x0C` lead-in can be retried on a broken pipe, twice on
+the same handle after 100 and 500 ms. No settings or macro page has been
+sent at this point. The first failed payload stops the transfer. The app keeps the previous local
 assignment, warns about incomplete device state and never attempts an automatic
 rollback. Reapply the intended sequences explicitly after checking the device.
 
@@ -132,7 +135,7 @@ Discard a frame with the wrong length, ID, declared size or profile. Check
 status again within the same ten polls. On timeout or a failed GET, the app
 waits 100 ms and requests just that report once more. Only the second
 firmware request allows up to 20 polls. A failed read-request SET can be
-retried twice at 100 ms intervals, shared across both attempts for the same
+retried after 100 and 500 ms, shared across both attempts for the same
 report. A known disconnect or permission error stops the read. These retries
 never send configuration data or reopen the device.
 

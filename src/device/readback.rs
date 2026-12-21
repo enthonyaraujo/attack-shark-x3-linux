@@ -54,7 +54,7 @@ fn request<const N: usize>(
             }
             stalls_left -= 1;
             debug!("Retrying 0xA0 request for 0x{id:02X} after {error}");
-            backend.wait(RETRY_DELAY);
+            backend.wait(if stalls_left == 0 { PROCESSING } else { RETRY_DELAY });
         }
         // Only the initial firmware handshake gets extra time to wake up.
         let polls = if retried && id == VERSION {

@@ -6,6 +6,43 @@ use anyhow::{Context, Result};
 use std::time::Duration;
 use tracing::info;
 
+pub(super) fn stalled(error: &anyhow::Error) -> bool {
+    let io = match error.downcast_ref::<hidapi::HidError>() {
+        Some(hidapi::HidError::IoError { error }) => Some(error),
+        _ => error.downcast_ref::<std::io::Error>(),
+    };
+    if let Some(io) = io {
+        return io.kind() == std::io::ErrorKind::BrokenPipe;
+    }
+    // hidapi's hidraw backend can drop errno and return only this string.
+    error
+        .root_cause()
+        .to_string()
+        .ends_with("ioctl (SFEATURE): Broken pipe")
+}
+
+// The FA60 can stall its first SET after a feature GET, even after a pause.
+// Only retry the fixed lead-in, on the original handle, before any payload.
+fn start(
+    connection: ConnectionType,
+    lead: &[u8],
+    send: &mut impl FnMut(&[u8]) -> Result<()>,
+    wait: &mut impl FnMut(Duration),
+) -> Result<()> {
+    if connection == ConnectionType::Wireless24G && lead == crate::protocol::build_commit_report() {
+        for ms in [100, 500] {
+            match send(lead) {
+                Err(error) if stalled(&error) => {
+                    tracing::debug!("Receiver stalled before 0x0C, waiting {ms} ms");
+                    wait(Duration::from_millis(ms));
+                }
+                result => return result,
+            }
+        }
+    }
+    send(lead)
+}
+
 pub(super) fn send_burst(
     connection: ConnectionType,
     burst: &ApplyBurst,
@@ -23,8 +60,10 @@ pub(super) fn send_burst(
     info!(?connection, delay_ms = report_delay.as_millis(),
         polling_report = ?burst.polling, "Sending configuration burst");
 
+    start(connection, &burst.commit, &mut send, &mut wait)
+        .context("Failed sending 0x0C Commit packet")?;
+    wait(report_delay);
     for (report, name) in [
-        (burst.commit.as_slice(), "0x0C Commit"),
         (burst.sensor.as_slice(), "0x04 Sensor"),
         (burst.power.as_slice(), "0x05 Power"),
         (burst.polling.as_slice(), "0x06 Polling Rate"),
@@ -50,7 +89,13 @@ pub(super) fn send_macro(
     let wireless = connection == ConnectionType::Wireless24G;
     if let Some(mapping) = mapping {
         let delay = Duration::from_millis(if wireless { 500 } else { 15 });
-        send(&crate::protocol::build_commit_report()).context("Starting button assignment")?;
+        start(
+            connection,
+            &crate::protocol::build_commit_report(),
+            &mut send,
+            &mut wait,
+        )
+        .context("Starting button assignment")?;
         wait(delay);
         send(mapping).context("Sending button mapping")?;
         wait(delay);
@@ -169,6 +214,31 @@ mod tests {
                 );
             }
             assert_eq!(elapsed.get(), interval * 5);
+        }
+    }
+
+    #[test]
+    fn a_wireless_stall_never_replays_payloads_or_custom_headers() {
+        let mut burst = burst(PollingRate::Hz500);
+        for at in [1, 2, 3, 4, 0] {
+            if at == 0 {
+                burst.commit[2] = 0;
+            }
+            let mut calls = 0;
+            let result = send_burst(
+                ConnectionType::Wireless24G,
+                &burst,
+                |_| {
+                    calls += 1;
+                    if calls == at + 1 {
+                        return Err(std::io::Error::from_raw_os_error(32).into());
+                    }
+                    Ok(())
+                },
+                |_| {},
+            );
+            assert!(result.is_err());
+            assert_eq!(calls, at + 1);
         }
     }
 

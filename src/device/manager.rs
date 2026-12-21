@@ -483,7 +483,7 @@ impl DeviceManager {
             Ok(()) => Ok(()),
             Err(err) => {
                 self.reset_handles();
-                if reused_cached && reports_sent == 0 {
+                if reused_cached && reports_sent == 0 && !super::transport::stalled(&err) {
                     info!("Cached HID handle failed on initial write; reopening device and retrying");
                     self.refresh_connection();
                     if let Some(dev) = self.config_device.as_ref() {
@@ -593,7 +593,7 @@ impl DeviceManager {
                 if started {
                     return Err(error.context("Partial macro transfer; check the button before use"));
                 }
-                if retry {
+                if retry && !super::transport::stalled(&error) {
                     retry = false;
                     self.refresh_connection();
                     if self.config_path == previous {
@@ -809,6 +809,54 @@ pub(crate) mod tests {
             writes.iter().map(|q| q[1]).collect::<Vec<_>>(),
             [11, 6, 4, 5, 8]
         );
+    }
+
+    #[test]
+    fn wireless_stall_before_settings_or_assignment_recovers_on_the_same_handle() {
+        for assigning in [false, true] {
+            let (mut mgr, handle) = connected_mouse(PRODUCT_ID_24G);
+            let id = mgr.connection_id();
+            handle.send_errors.borrow_mut().extend([
+                anyhow!("hidapi error: ioctl (SFEATURE): Broken pipe"),
+                std::io::Error::from_raw_os_error(32).into(),
+            ]);
+            if assigning {
+                let item = crate::macros::MacroItem::default().to_device_macro();
+                mgr.assign_macro_for(&mut ButtonConfig::default(), 4, &item, id)
+                    .unwrap();
+            } else {
+                mgr.send_burst_for(&sample_burst(), id).unwrap();
+            }
+            assert_eq!(mgr.connection_id(), id);
+            let writes = handle.writes.borrow();
+            let ids: Vec<_> = writes.iter().map(|r| r[0]).collect();
+            assert_eq!(
+                ids,
+                if assigning {
+                    [12, 12, 12, 8, 9, 9, 9]
+                } else {
+                    [12, 12, 12, 4, 5, 6, 8]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn wireless_stall_budget_is_bounded_even_for_cached_handles() {
+        for (pid, limit) in [(PRODUCT_ID_24G, 3), (PRODUCT_ID_WIRED, 1)] {
+            let (mut mgr, handle) = connected_mouse(pid);
+            handle
+                .send_errors
+                .borrow_mut()
+                .extend((0..8).map(|_| anyhow!("ioctl (SFEATURE): Broken pipe")));
+            assert!(mgr.send_burst(&sample_burst()).is_err());
+            assert_eq!(handle.writes.borrow().len(), limit);
+            assert!(handle
+                .writes
+                .borrow()
+                .iter()
+                .all(|w| w == &crate::protocol::build_commit_report()));
+        }
     }
 
     #[test]
