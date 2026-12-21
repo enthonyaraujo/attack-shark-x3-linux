@@ -1,5 +1,6 @@
 //! Confirm a full replacement from a local profile or a reset of the mouse.
 use super::{egui, Color32, Vec2, COLOR_ACCENT_RED};
+use crate::buttons::menu_label;
 use crate::macros::{DeviceMacro, PlaybackMode};
 use crate::profiles::Profile;
 
@@ -119,6 +120,7 @@ fn macro_summary(ui: &mut egui::Ui, profile: &Profile) -> bool {
 }
 
 fn profile_summary(ui: &mut egui::Ui, profile: &Profile) {
+    let enabled = profile.sensor.enabled_mask.unwrap_or(u8::MAX);
     let stages = profile
         .sensor
         .dpi_stages
@@ -127,6 +129,8 @@ fn profile_summary(ui: &mut egui::Ui, profile: &Profile) {
         .map(|(index, dpi)| {
             if index == profile.sensor.active_stage {
                 format!("{dpi} (active)")
+            } else if enabled & (1 << index) == 0 {
+                format!("{dpi} (off)")
             } else {
                 dpi.to_string()
             }
@@ -156,13 +160,13 @@ fn profile_summary(ui: &mut egui::Ui, profile: &Profile) {
     ui.separator();
     ui.label(format!(
         "1  {}   ·   2  {}   ·   3  {}",
-        b.button1_left.label(),
-        b.button2_right.label(),
-        b.button3_middle.label()
+        menu_label(b.button1_left),
+        menu_label(b.button2_right),
+        menu_label(b.button3_middle)
     ));
     ui.label(format!(
         "4  {}   ·   5  {}",
-        b.button4_forward.label(),
-        b.button5_backward.label()
+        menu_label(b.button4_forward),
+        menu_label(b.button5_backward)
     ));
 }

@@ -241,6 +241,32 @@ fn local_profiles_require_one_confirmation_per_full_write() {
 }
 
 #[test]
+fn profile_preview_identifies_disabled_stages_and_preset_shortcuts() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    let profile = &mut app.config.profiles.profiles[0];
+    profile.sensor.enabled_mask = Some(0x3d);
+    profile.buttons.button4_forward = crate::buttons::ButtonAction::KeyboardShortcut {
+        modifiers: 1,
+        key: 6,
+    };
+    click(&mut app, &ctx, "Apply profile…");
+    frame(&mut app, &ctx, vec![]);
+    let output = frame(&mut app, &ctx, vec![]);
+    for summary in ["800 (active) / 1600 (off)", "4  Copy (Ctrl+C)"] {
+        assert!(
+            output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Text(t) if t.galley.text().contains(summary)
+            )),
+            "Missing {summary}"
+        );
+    }
+    click(&mut app, &ctx, "Cancel");
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
 fn local_macro_requires_confirmation_before_replacing_button_table() {
     let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
     app.receiver_sync.observe(app.device.wireless_path(), false);
