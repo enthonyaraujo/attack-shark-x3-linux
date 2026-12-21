@@ -6,6 +6,7 @@ use crate::protocol::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub id: String,
     pub name: String,
@@ -29,6 +30,7 @@ impl Default for Profile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileManager {
     pub profiles: Vec<Profile>,
     pub active_index: usize,
@@ -83,7 +85,7 @@ impl ProfileManager {
     }
 
     pub fn add_profile(&mut self, name: String) -> usize {
-        let id = format!("profile_{}", self.profiles.len() + 1);
+        let id = crate::config::next_id("profile", self.profiles.iter().map(|p| p.id.as_str()));
         let profile = Profile {
             id,
             name,
@@ -99,9 +101,10 @@ impl ProfileManager {
             return false;
         }
         self.profiles.remove(index);
-        if self.active_index >= self.profiles.len() {
-            self.active_index = self.profiles.len() - 1;
+        if index < self.active_index {
+            self.active_index -= 1;
         }
+        self.active_index = self.active_index.min(self.profiles.len() - 1);
         true
     }
 

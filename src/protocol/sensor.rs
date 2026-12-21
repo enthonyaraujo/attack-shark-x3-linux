@@ -22,6 +22,7 @@ pub fn raw_to_dpi(raw: u16) -> u32 {
 
 /// Sensor and DPI configuration payload
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SensorConfig {
     pub dpi_stages: Vec<u32>,
     pub active_stage: usize,
@@ -59,6 +60,18 @@ impl Default for SensorConfig {
 
 /// Build 56-byte Report 0x04 packet
 pub fn build_sensor_report(config: &SensorConfig) -> Result<[u8; LEN_REPORT_SENSOR]> {
+    let count = config.dpi_stages.len();
+    if !(1..=DPI_SLOTS).contains(&count) || config.active_stage >= count {
+        bail!("Invalid DPI stage count or active stage");
+    }
+    if !(count..=DPI_SLOTS).contains(&config.colors.len()) {
+        bail!("Expected a color for each DPI stage and at most {DPI_SLOTS} colors");
+    }
+    let available = ((1u16 << count) - 1) as u8;
+    let mask = config.enabled_mask.unwrap_or(available);
+    if mask & !available != 0 || mask & (1 << config.active_stage) == 0 {
+        bail!("Invalid DPI mask or disabled active stage");
+    }
     let mut buf = [0u8; LEN_REPORT_SENSOR];
     buf[0] = REPORT_SENSOR;
     buf[1] = LEN_REPORT_SENSOR as u8;
@@ -69,10 +82,6 @@ pub fn build_sensor_report(config: &SensorConfig) -> Result<[u8; LEN_REPORT_SENS
     // Byte 4: Ripple control
     buf[4] = if config.ripple_control { 1 } else { 0 };
     // Byte 5: Enabled DPI stage mask
-    let mask = config.enabled_mask.unwrap_or_else(|| {
-        let count = config.dpi_stages.len().min(DPI_SLOTS);
-        ((1 << count) - 1) as u8
-    });
     buf[5] = mask;
     // Byte 6: Angle snap
     buf[6] = if config.angle_snap { 1 } else { 0 };
@@ -88,7 +97,7 @@ pub fn build_sensor_report(config: &SensorConfig) -> Result<[u8; LEN_REPORT_SENS
     }
 
     // Byte 24: Active stage (1-based on the wire)
-    buf[24] = ((config.active_stage % config.dpi_stages.len()) + 1) as u8;
+    buf[24] = (config.active_stage + 1) as u8;
 
     // Bytes 25..49: 8 x RGB indicator colors
     for (i, rgb) in config.colors.iter().take(DPI_SLOTS).enumerate() {

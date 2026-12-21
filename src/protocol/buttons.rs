@@ -29,6 +29,7 @@ pub fn button_hardware_macro_block(button_number: usize) -> Option<u8> {
 
 /// Button action types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum ButtonAction {
     ButtonOff,
     LeftClick,
@@ -209,6 +210,7 @@ pub fn hid_key_name(code: u8) -> &'static str {
 
 /// The 5 physical buttons on Attack Shark X3
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ButtonConfig {
     pub button1_left: ButtonAction,
     pub button2_right: ButtonAction,
@@ -229,8 +231,39 @@ impl Default for ButtonConfig {
     }
 }
 
+impl ButtonConfig {
+    pub(crate) fn actions(&self) -> [ButtonAction; 5] {
+        [
+            self.button1_left,
+            self.button2_right,
+            self.button3_middle,
+            self.button4_forward,
+            self.button5_backward,
+        ]
+    }
+}
+
 /// Build the factory 18-slot table with physical button assignments
 pub fn build_buttons_report(config: &ButtonConfig) -> Result<[u8; LEN_REPORT_BUTTONS]> {
+    for (index, action) in config.actions().into_iter().enumerate() {
+        let button = index + 1;
+        match action {
+            ButtonAction::Macro { slot } if Some(slot) != button_hardware_macro_block(button) => {
+                bail!("Invalid macro slot for button {button}");
+            }
+            ButtonAction::KeyboardShortcut { modifiers, key }
+                if modifiers > 0x0f
+                    || (key == 0 && modifiers == 0)
+                    || (key != 0 && !SUPPORTED_HID_KEYS.iter().any(|&(code, _)| code == key)) =>
+            {
+                bail!("Invalid shortcut on button {button}");
+            }
+            ButtonAction::Raw(..) if ButtonAction::from_bytes(action.to_bytes()) != action => {
+                bail!("Invalid raw action on button {button}");
+            }
+            _ => {}
+        }
+    }
     let mut slots = [[0u8; 3]; NUM_SLOTS];
 
     // Factory defaults for unassigned / reserved slots

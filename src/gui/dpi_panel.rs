@@ -222,7 +222,9 @@ impl DpiPanel {
                                     egui::Sense::click(),
                                 );
 
-                                if dot_resp.clicked() {
+                                if dot_resp.clicked()
+                                    && sensor.enabled_mask.is_none_or(|m| m & (1 << i) != 0)
+                                {
                                     self.draft_active = i;
                                 }
 

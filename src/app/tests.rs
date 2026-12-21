@@ -518,3 +518,34 @@ fn verify_encoded_values_after_rounding() {
     assert_eq!(snapshot(&app), actual);
     assert_eq!(handle.writes.borrow().len(), 5);
 }
+
+#[test]
+fn protected_configuration_disables_edits_and_mouse_writes() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "invalid").unwrap();
+    app.config = AppConfig::load_from(&path);
+    let output = frame(&mut app, &egui::Context::default(), vec![]);
+    assert!(output.shapes.iter().any(
+        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Local settings protected")
+    ));
+    app.send_request(WriteRequest::Profile);
+    assert!(!app.save_pending);
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn macro_library_edits_schedule_a_local_save_without_an_upload() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "Macro Manager");
+    click(&mut app, &ctx, "+ Add");
+    assert!(app.save_pending);
+    assert_ne!(app.config.macros[0].id, app.config.macros[1].id);
+    app.save_pending = false;
+    click(&mut app, &ctx, "Clear All");
+    assert!(app.save_pending);
+    assert!(app.config.macros[1].events.is_empty());
+    assert!(handle.writes.borrow().is_empty());
+}

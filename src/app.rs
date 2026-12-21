@@ -56,6 +56,7 @@ impl Verification {
 pub struct AttackSharkApp {
     config: AppConfig,
     save_pending: bool,
+    save_error: Option<String>,
     device: DeviceManager,
     receiver_sync: ReceiverSync,
     connection_id: Option<u64>,
@@ -101,6 +102,7 @@ impl AttackSharkApp {
         let app = Self {
             config,
             save_pending: false,
+            save_error: None,
             connection_id: device.connection_id(),
             confirmation: None,
             verification: None,
@@ -342,7 +344,8 @@ impl AttackSharkApp {
 
     fn send_request(&mut self, request: WriteRequest) {
         let Some(id) = self.connection_id else { return };
-        if self.reading_mouse()
+        if self.config.load_error().is_some()
+            || self.reading_mouse()
             || self.device.connection_id() != Some(id)
             || self.device.battery_status.is_some_and(|b| b.is_sleeping)
         {
@@ -396,7 +399,7 @@ impl AttackSharkApp {
                     self.verification = Some(check);
                 }
                 self.set_status(message);
-                self.save_pending = true;
+                self.save_pending |= self.config.profiles.mouse.is_none();
             }
             Err(e) => {
                 // A failed or partial write must not seed the next automatic burst.
@@ -406,6 +409,12 @@ impl AttackSharkApp {
                 tracing::error!("Mouse write failed: {e:#}");
                 self.set_status(format!("Mouse write failed: {e:#}"));
             }
+        }
+    }
+
+    fn save_changes(&mut self) {
+        if std::mem::take(&mut self.save_pending) {
+            self.save_error = self.config.save().err().map(|e| format!("{e:#}"));
         }
     }
 }
@@ -464,15 +473,11 @@ impl eframe::App for AttackSharkApp {
         }
 
         self.show_settings(ctx);
-        if std::mem::take(&mut self.save_pending) {
-            if let Err(e) = self.config.save() {
-                self.set_status(format!("Could not save local settings: {e}"));
-            }
-        }
+        self.save_changes();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let _ = self.config.save();
+        self.save_changes();
         if let Some(tray) = self.tray.take() {
             tray.handle.shutdown().wait();
         }
@@ -481,6 +486,27 @@ impl eframe::App for AttackSharkApp {
 
 impl AttackSharkApp {
     fn show_settings(&mut self, ctx: &egui::Context) {
+        if let Some(reason) = self.config.load_error() {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Local settings protected");
+                ui.label(reason);
+                ui.label("Editing and mouse writes are disabled. Your file has not been changed.");
+                ui.label("Close the app, repair this file or move it aside, then reopen the app.");
+                ui.monospace(AppConfig::config_path().display().to_string());
+            });
+            return;
+        }
+        if let Some(error) = &self.save_error {
+            egui::TopBottomPanel::bottom("unsaved_settings").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Local changes not saved.");
+                    ui.label(error);
+                    if ui.button("Retry save").clicked() {
+                        self.save_pending = true;
+                    }
+                });
+            });
+        }
         self.sync_mouse_settings(ctx);
         let reading = self.reading_mouse();
         let confirming = self.confirmation.is_some();
@@ -648,7 +674,7 @@ impl AttackSharkApp {
             if let Some(button) = self.buttons_panel.macro_editor_button.take() {
                 self.macro_dialog.target_button = button;
             }
-            self.macro_dialog.show(
+            self.save_pending |= self.macro_dialog.show(
                 ctx,
                 &mut self.buttons_panel.open_macro_dialog,
                 &mut self.config.macros,

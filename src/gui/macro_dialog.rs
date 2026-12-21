@@ -27,11 +27,12 @@ impl MacroDialog {
         is_open: &mut bool,
         macros: &mut Vec<MacroItem>,
         pending: &mut Option<(usize, usize)>,
-    ) {
+    ) -> bool {
         if !*is_open {
-            return;
+            return false;
         }
 
+        let mut changed = false;
         let mut open = *is_open;
         let mut assigned = false;
         egui::Window::new("Macro Manager — Attack Shark X3")
@@ -61,15 +62,13 @@ impl MacroDialog {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             if ui.button("+ Add").clicked() {
-                                let new_m = MacroItem {
-                                    name: format!("Macro {}", macros.len() + 1),
-                                    ..Default::default()
-                                };
-                                macros.push(new_m);
+                                macros.push(MacroItem::new_in(macros));
+                                changed = true;
                                 self.selected_macro_idx = macros.len() - 1;
                             }
                             if ui.button("Delete").clicked() && macros.len() > 1 {
                                 macros.remove(self.selected_macro_idx);
+                                changed = true;
                                 if self.selected_macro_idx >= macros.len() {
                                     self.selected_macro_idx = macros.len().saturating_sub(1);
                                 }
@@ -85,7 +84,7 @@ impl MacroDialog {
                         if let Some(current) = macros.get_mut(self.selected_macro_idx) {
                             ui.horizontal(|ui| {
                                 ui.label("Name:");
-                                ui.text_edit_singleline(&mut current.name);
+                                changed |= ui.text_edit_singleline(&mut current.name).changed();
                             });
 
                             ui.horizontal(|ui| {
@@ -100,24 +99,30 @@ impl MacroDialog {
                                     .width(154.0)
                                     .show_ui(ui, |ui| {
                                         for (mode, text) in modes {
-                                            ui.selectable_value(&mut current.mode, mode, text);
+                                            changed |= ui
+                                                .selectable_value(&mut current.mode, mode, text)
+                                                .changed();
                                         }
                                     });
                                 if current.mode == PlaybackMode::Fixed {
                                     ui.label("Runs");
-                                    ui.add(
-                                        egui::DragValue::new(&mut current.repeat_count)
-                                            .range(1..=255),
-                                    );
+                                    changed |= ui
+                                        .add(
+                                            egui::DragValue::new(&mut current.repeat_count)
+                                                .range(1..=255),
+                                        )
+                                        .changed();
                                 }
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Event delay");
-                                ui.add(
-                                    egui::Slider::new(&mut current.delay_ms, 10..=1270)
-                                        .step_by(10.0)
-                                        .suffix(" ms"),
-                                );
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut current.delay_ms, 10..=1270)
+                                            .step_by(10.0)
+                                            .suffix(" ms"),
+                                    )
+                                    .changed();
                             });
 
                             ui.add_space(6.0);
@@ -157,23 +162,8 @@ impl MacroDialog {
                                             }
 
                                             if let Some(rem_idx) = to_remove {
-                                                let event = current.events.remove(rem_idx);
-                                                let partner = if event.is_release {
-                                                    rem_idx.checked_sub(1)
-                                                } else {
-                                                    Some(rem_idx)
-                                                };
-                                                if let Some(idx) = partner {
-                                                    if current.events.get(idx).is_some_and(
-                                                        |other| {
-                                                            other.hid_usage == event.hid_usage
-                                                                && other.is_release
-                                                                    != event.is_release
-                                                        },
-                                                    ) {
-                                                        current.events.remove(idx);
-                                                    }
-                                                }
+                                                current.remove_keystroke(rem_idx);
+                                                changed = true;
                                             }
                                         },
                                     );
@@ -204,10 +194,12 @@ impl MacroDialog {
                                     )
                                     .clicked()
                                 {
+                                    changed = true;
                                     current.events.push(MacroEvent::press(self.new_key_usage));
                                     current.events.push(MacroEvent::release(self.new_key_usage));
                                 }
                                 if ui.button("Clear All").clicked() {
+                                    changed = true;
                                     current.events.clear();
                                 }
                             });
@@ -239,7 +231,8 @@ impl MacroDialog {
                                     });
                                 if ui
                                     .add_enabled(
-                                        !current.events.is_empty(),
+                                        !current.events.is_empty()
+                                            && !current.name.trim().is_empty(),
                                         egui::Button::new(
                                             egui::RichText::new("Assign & Upload")
                                                 .color(Color32::WHITE)
@@ -260,6 +253,7 @@ impl MacroDialog {
             });
 
         *is_open = open && !assigned;
+        changed
     }
 }
 

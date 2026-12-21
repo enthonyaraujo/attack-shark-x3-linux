@@ -47,6 +47,20 @@ A native, independent, and open-source **Rust** implementation for complete conf
 
 ---
 
+## Protecting saved settings
+
+The app checks every saved profile and macro before loading or saving
+`config.toml`. Changes are saved through a temporary file in the same directory.
+If another window changes the file, reopen the app to load those changes.
+
+**Local settings protected** means the file could not be read or validated.
+The app leaves it untouched and blocks edits and mouse writes. Close the app,
+make a backup, then correct the reported problem or move the file aside to
+start with defaults. Older versions could reuse IDs after adding macros or
+deleting profiles. Give each duplicate a distinct `id` within its list,
+keeping the names and sequences. An empty sequence is a draft and cannot
+be uploaded.
+
 ## Checking wireless settings
 
 Wake the X3 and disconnect the USB cable before opening the app. A successful

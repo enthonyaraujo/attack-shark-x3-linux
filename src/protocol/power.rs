@@ -5,6 +5,7 @@ use crate::protocol::constants::*;
 use anyhow::{bail, Result};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PowerConfig {
     /// Sleep idle time in minutes (0.5 .. 30.0)
     pub sleep_minutes: f32,
@@ -26,16 +27,21 @@ impl Default for PowerConfig {
 
 /// Build 15-byte Report 0x05 packet
 pub fn build_power_report(config: &PowerConfig) -> Result<[u8; LEN_REPORT_POWER]> {
-    let sleep_raw = (config.sleep_minutes * 2.0).round() as u8;
-    if !(1..=60).contains(&sleep_raw) {
-        bail!("Sleep minutes {} must resolve to raw value 1..60", config.sleep_minutes);
+    let ticks = config.sleep_minutes * 2.0;
+    if !(1.0..=60.0).contains(&ticks) || ticks.fract() != 0.0 {
+        bail!("Sleep time must be 0.5 to 30 minutes in half-minute steps");
     }
     if !(1..=60).contains(&config.deep_sleep_minutes) {
-        bail!("Deep sleep minutes {} must be between 1 and 60", config.deep_sleep_minutes);
+        bail!(
+            "Deep sleep minutes {} must be between 1 and 60",
+            config.deep_sleep_minutes
+        );
     }
-    let debounce_raw = config.key_debounce_ms / 2;
-    if !(1..=25).contains(&debounce_raw) {
-        bail!("Debounce {} ms must be between 2 and 50 ms", config.key_debounce_ms);
+    if !(2..=50).contains(&config.key_debounce_ms) {
+        bail!(
+            "Debounce {} ms must be between 2 and 50 ms",
+            config.key_debounce_ms
+        );
     }
 
     let mut buf = [0u8; LEN_REPORT_POWER];
@@ -50,8 +56,8 @@ pub fn build_power_report(config: &PowerConfig) -> Result<[u8; LEN_REPORT_POWER]
     buf[6] = 0x00;
     buf[7] = 0x00;
     buf[8] = 0xFF;
-    buf[9] = sleep_raw;
-    buf[10] = debounce_raw;
+    buf[9] = ticks as u8;
+    buf[10] = config.key_debounce_ms / 2;
 
     // Bytes 11..13: 16-bit BE checksum
     apply_checksum(&mut buf, CHECK_OFFSET_POWER);

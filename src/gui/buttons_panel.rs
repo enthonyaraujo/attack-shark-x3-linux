@@ -394,7 +394,9 @@ impl ButtonsPanel {
                 ui.separator();
 
                 ui.horizontal(|ui| {
-                    let can_assign = !macros.is_empty();
+                    let can_assign = macros
+                        .get(picker.selected_macro_idx)
+                        .is_some_and(|m| !m.events.is_empty() && !m.name.trim().is_empty());
                     let assign_btn = ui.add_enabled(
                         can_assign,
                         egui::Button::new(

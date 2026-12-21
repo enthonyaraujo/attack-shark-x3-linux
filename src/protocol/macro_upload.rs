@@ -6,6 +6,7 @@ use anyhow::{bail, Result};
 
 /// A single key press or release event in a macro
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MacroEvent {
     pub is_release: bool,
     pub hid_usage: u8,
@@ -34,7 +35,7 @@ impl MacroEvent {
 
 /// First byte of the macro payload, independent of the target in the page header.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "u8", into = "u8")]
+#[serde(try_from = "u8", into = "u8")]
 #[repr(u8)]
 pub enum PlaybackMode {
     #[default]
@@ -43,12 +44,14 @@ pub enum PlaybackMode {
     WhileHeld = 2,
 }
 
-impl From<u8> for PlaybackMode {
-    fn from(value: u8) -> Self {
+impl TryFrom<u8> for PlaybackMode {
+    type Error = &'static str;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            1 => Self::UntilKey,
-            2 => Self::WhileHeld,
-            _ => Self::Fixed,
+            0 => Ok(Self::Fixed),
+            1 => Ok(Self::UntilKey),
+            2 => Ok(Self::WhileHeld),
+            _ => Err("Invalid macro playback mode"),
         }
     }
 }
@@ -65,6 +68,7 @@ pub(crate) fn one_repeat() -> u8 {
 
 /// A complete hardware macro ready for device upload
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeviceMacro {
     pub name: String,
     #[serde(alias = "slot", default)]
@@ -91,8 +95,8 @@ impl DeviceMacro {
     /// Maximum number of events that fit in the 128-byte block (bytes 26..126 = 100 bytes / 2 = 50 events)
     pub const MAX_EVENTS: usize = 50;
 
-    /// Build the 128-byte block
-    pub fn build_block(&self) -> Result<[u8; MACRO_BLOCK_LEN]> {
+    /// A cleared sequence is a valid editor draft, never an upload.
+    pub(crate) fn validate_draft(&self) -> Result<()> {
         if self.events.len() > Self::MAX_EVENTS {
             bail!(
                 "Macro exceeds maximum event capacity ({} > {})",
@@ -100,14 +104,38 @@ impl DeviceMacro {
                 Self::MAX_EVENTS
             );
         }
-        if self.events.is_empty() {
-            bail!("Add a keystroke before uploading a macro");
-        }
-        if self.mode == PlaybackMode::Fixed && self.repeat_count == 0 {
+        if self.repeat_count == 0 {
             bail!("Repeat count must be between 1 and 255");
         }
         if !(10..=1270).contains(&self.delay_ms) || !self.delay_ms.is_multiple_of(10) {
             bail!("Event delay must be 10 to 1270 ms in 10 ms steps");
+        }
+        let mut pressed = [false; 256];
+        for (i, event) in self.events.iter().enumerate() {
+            if !crate::protocol::buttons::SUPPORTED_HID_KEYS
+                .iter()
+                .any(|&(key, _)| key == event.hid_usage)
+            {
+                bail!("Unsupported key at position {}", i + 1);
+            }
+            let down = &mut pressed[event.hid_usage as usize];
+            if *down != event.is_release {
+                bail!("Unmatched key event at position {}", i + 1);
+            }
+            *down = !event.is_release;
+        }
+
+        if pressed.contains(&true) {
+            bail!("Release all keys before the end of the sequence");
+        }
+        Ok(())
+    }
+
+    /// Build the 128-byte block
+    pub fn build_block(&self) -> Result<[u8; MACRO_BLOCK_LEN]> {
+        self.validate_draft()?;
+        if self.events.is_empty() {
+            bail!("Add a keystroke before uploading a macro");
         }
         let ticks = (self.delay_ms / 10) as u8;
         let mut block = [0u8; MACRO_BLOCK_LEN];
@@ -118,22 +146,9 @@ impl DeviceMacro {
             1
         };
         block[25] = self.events.len() as u8;
-
-        let mut pressed = [false; 256];
         for (i, event) in self.events.iter().enumerate() {
-            let down = &mut pressed[event.hid_usage as usize];
-            if *down != event.is_release {
-                bail!("Unmatched key event at position {}", i + 1);
-            }
-            *down = !event.is_release;
             let offset = 26 + i * 2;
-            let bytes = event.to_bytes(ticks);
-            block[offset] = bytes[0];
-            block[offset + 1] = bytes[1];
-        }
-
-        if pressed.contains(&true) {
-            bail!("Release all keys before the end of the sequence");
+            block[offset..offset + 2].copy_from_slice(&event.to_bytes(ticks));
         }
         apply_macro_checksum(&mut block);
         Ok(block)
