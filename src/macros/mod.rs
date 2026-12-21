@@ -42,10 +42,10 @@ impl MacroItem {
         }
     }
 
-    pub(crate) fn remove_keystroke(&mut self, index: usize) {
-        let event = self.events[index];
+    fn partner(&self, index: usize) -> Option<usize> {
+        let event = self.events.get(index)?;
         // Chords may have other events between press and release.
-        let partner = if event.is_release {
+        if event.is_release {
             self.events[..index]
                 .iter()
                 .rposition(|e| e.hid_usage == event.hid_usage)
@@ -54,11 +54,52 @@ impl MacroItem {
                 .iter()
                 .position(|e| e.hid_usage == event.hid_usage)
                 .map(|i| index + 1 + i)
-        };
-        if let Some(other) = partner {
+        }
+    }
+
+    pub(crate) fn remove_keystroke(&mut self, index: usize) {
+        if let Some(other) = self.partner(index) {
             self.events.remove(index.max(other));
             self.events.remove(index.min(other));
         }
+    }
+
+    // Edits to overlapping keys are transactional. Never persist a half-press
+    // or a duplicate press when moving, inserting or replacing events.
+    fn edit(&mut self, update: impl FnOnce(&mut Vec<MacroEvent>)) -> anyhow::Result<()> {
+        let mut draft = self.to_device_macro();
+        update(&mut draft.events);
+        draft.validate_draft()?;
+        self.events = draft.events;
+        Ok(())
+    }
+
+    pub(crate) fn replace_key(&mut self, index: usize, usage: u8) -> anyhow::Result<()> {
+        let other = self
+            .partner(index)
+            .ok_or_else(|| anyhow::anyhow!("Select a key"))?;
+        self.edit(|events| {
+            events[index].hid_usage = usage;
+            events[other].hid_usage = usage;
+        })
+    }
+
+    pub(crate) fn insert(&mut self, index: usize, events: Vec<MacroEvent>) -> anyhow::Result<()> {
+        anyhow::ensure!(index <= self.events.len(), "Invalid insertion point");
+        self.edit(|items| {
+            items.splice(index..index, events);
+        })
+    }
+
+    pub(crate) fn move_event(&mut self, index: usize, to: usize) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            index < self.events.len() && to < self.events.len(),
+            "Select an event"
+        );
+        self.edit(|events| {
+            let event = events.remove(index);
+            events.insert(to, event);
+        })
     }
 
     pub fn to_device_macro(&self) -> DeviceMacro {
@@ -68,6 +109,51 @@ impl MacroItem {
             repeat_count: self.repeat_count,
             delay_ms: self.delay_ms,
             events: self.events.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_preserve_chords_and_reject_an_unbalanced_change_atomically() {
+        let mut item = MacroItem::default();
+        item.insert(1, vec![MacroEvent::press(4), MacroEvent::release(4)])
+            .unwrap();
+        item.move_event(2, 3).unwrap();
+        let original = item.events.clone();
+        assert!(item.move_event(0, 3).is_err());
+        assert!(item.replace_key(1, 6).is_err());
+        assert_eq!(item.events, original);
+        item.replace_key(2, 0xe0).unwrap();
+        assert_eq!(item.events[0], MacroEvent::press(0xe0));
+        assert_eq!(item.events[2], MacroEvent::release(0xe0));
+        item.remove_keystroke(1);
+        assert_eq!(
+            item.events,
+            [MacroEvent::press(0xe0), MacroEvent::release(0xe0)]
+        );
+    }
+
+    #[test]
+    fn mixed_delays_and_mouse_events_round_trip_without_affecting_legacy_keys() {
+        let mut item = MacroItem::default();
+        for key in 0xf1..=0xf5 {
+            item.events
+                .extend([MacroEvent::press(key), MacroEvent::release(key)]);
+        }
+        item.events[2].delay_ms = Some(1270);
+        item.events[3].delay_ms = Some(20);
+        let encoded = toml::to_string(&item).unwrap();
+        let decoded: MacroItem = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.events, item.events);
+        let block = decoded.to_device_macro().build_block().unwrap();
+        assert_eq!(&block[26..34], &[1, 6, 129, 6, 127, 241, 130, 241]);
+        for delay in [0, 11, 1280, u32::MAX] {
+            item.events[0].delay_ms = Some(delay);
+            assert!(item.to_device_macro().build_block().is_err());
         }
     }
 }

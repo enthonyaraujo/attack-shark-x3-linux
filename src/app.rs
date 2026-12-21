@@ -181,6 +181,7 @@ impl AttackSharkApp {
     fn reset_editors(&mut self) {
         self.confirmation = None;
         self.buttons_panel = ButtonsPanel::default();
+        self.macro_dialog.cancel_recording();
         self.dpi_panel.text_buffers.clear();
         self.profiles_panel.editing_name = None;
     }
@@ -264,7 +265,7 @@ impl AttackSharkApp {
                 .dpi_panel
                 .has_draft(&self.config.profiles.active_profile().sensor);
             egui::TopBottomPanel::bottom("local_settings").show(ctx, |ui| {
-                if self.confirmation.is_some() {
+                if self.confirmation.is_some() || self.buttons_panel.open_macro_dialog {
                     ui.disable();
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -295,7 +296,7 @@ impl AttackSharkApp {
                 });
             });
         }
-        if self.confirmation.is_none() {
+        if self.confirmation.is_none() && !self.buttons_panel.open_macro_dialog {
             self.receiver_sync
                 .start(ctx, retry || self.verification.is_some());
             if apply_profile && !self.receiver_sync.busy() {
@@ -649,7 +650,7 @@ impl AttackSharkApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(COLOR_BG_DARK))
             .show(ctx, |ui| {
-                if blocked || confirming {
+                if blocked || confirming || self.buttons_panel.open_macro_dialog {
                     ui.disable();
                 }
                 let total_w = ui.available_width();
@@ -728,6 +729,9 @@ impl AttackSharkApp {
                     });
             });
 
+        if blocked || !self.window.visible {
+            self.macro_dialog.cancel_recording();
+        }
         if blocked {
             return;
         }

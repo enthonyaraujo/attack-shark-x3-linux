@@ -4,12 +4,40 @@ use crate::protocol::checksum::apply_macro_checksum;
 use crate::protocol::constants::*;
 use anyhow::{bail, Result};
 
+// X3.exe, mouse insertion handler 0x40C980 and jump table 0x40CB08.
+// These values belong to macro events only, not keyboard shortcuts.
+pub const MACRO_KEYS: &[(u8, &str)] = &[
+    (0xF1, "Left click"),
+    (0xF2, "Right click"),
+    (0xF3, "Middle click"),
+    (0xF5, "Forward"),
+    (0xF4, "Backward"),
+    (0xE0, "Left Ctrl"),
+    (0xE1, "Left Shift"),
+    (0xE2, "Left Alt"),
+    (0xE3, "Left Super"),
+    (0xE4, "Right Ctrl"),
+    (0xE5, "Right Shift"),
+    (0xE6, "Right Alt"),
+    (0xE7, "Right Super"),
+];
+
+pub fn event_name(usage: u8) -> Option<&'static str> {
+    MACRO_KEYS
+        .iter()
+        .chain(crate::protocol::buttons::SUPPORTED_HID_KEYS)
+        .find_map(|&(id, name)| (id == usage).then_some(name))
+}
+
 /// A single key press or release event in a macro
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MacroEvent {
     pub is_release: bool,
     pub hid_usage: u8,
+    /// Delay following this event. None follows the macro's default delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u32>,
 }
 
 impl MacroEvent {
@@ -17,6 +45,7 @@ impl MacroEvent {
         Self {
             is_release: false,
             hid_usage,
+            delay_ms: None,
         }
     }
 
@@ -24,6 +53,7 @@ impl MacroEvent {
         Self {
             is_release: true,
             hid_usage,
+            delay_ms: None,
         }
     }
 
@@ -107,15 +137,16 @@ impl DeviceMacro {
         if self.repeat_count == 0 {
             bail!("Repeat count must be between 1 and 255");
         }
-        if !(10..=1270).contains(&self.delay_ms) || !self.delay_ms.is_multiple_of(10) {
+        let valid_delay = |ms: u32| (10..=1270).contains(&ms) && ms.is_multiple_of(10);
+        if !valid_delay(self.delay_ms) {
             bail!("Event delay must be 10 to 1270 ms in 10 ms steps");
         }
         let mut pressed = [false; 256];
         for (i, event) in self.events.iter().enumerate() {
-            if !crate::protocol::buttons::SUPPORTED_HID_KEYS
-                .iter()
-                .any(|&(key, _)| key == event.hid_usage)
-            {
+            if event.delay_ms.is_some_and(|ms| !valid_delay(ms)) {
+                bail!("Invalid delay at position {}", i + 1);
+            }
+            if event_name(event.hid_usage).is_none() {
                 bail!("Unsupported key at position {}", i + 1);
             }
             let down = &mut pressed[event.hid_usage as usize];
@@ -137,7 +168,6 @@ impl DeviceMacro {
         if self.events.is_empty() {
             bail!("Add a keystroke before uploading a macro");
         }
-        let ticks = (self.delay_ms / 10) as u8;
         let mut block = [0u8; MACRO_BLOCK_LEN];
         block[0] = self.mode as u8;
         block[4] = if self.mode == PlaybackMode::Fixed {
@@ -147,6 +177,7 @@ impl DeviceMacro {
         };
         block[25] = self.events.len() as u8;
         for (i, event) in self.events.iter().enumerate() {
+            let ticks = (event.delay_ms.unwrap_or(self.delay_ms) / 10) as u8;
             let offset = 26 + i * 2;
             block[offset..offset + 2].copy_from_slice(&event.to_bytes(ticks));
         }

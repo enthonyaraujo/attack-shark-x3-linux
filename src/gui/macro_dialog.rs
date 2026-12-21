@@ -1,13 +1,21 @@
 //! Macro manager modal window.
 
+mod recording;
+
 use crate::gui::theme::*;
 use crate::macros::{DeviceMacro, MacroEvent, MacroItem, PlaybackMode};
+use crate::protocol::macro_upload::{event_name, MACRO_KEYS};
 use eframe::egui::{self, Color32, Vec2};
+use recording::{Recording, Timing};
 
 pub struct MacroDialog {
     pub selected_macro_idx: usize,
     pub new_key_usage: u8,
     pub target_button: usize,
+    selected_event: Option<usize>,
+    recording: Option<Recording>,
+    timing: Timing,
+    notice: Option<String>,
 }
 
 impl Default for MacroDialog {
@@ -16,11 +24,264 @@ impl Default for MacroDialog {
             selected_macro_idx: 0,
             new_key_usage: 0x06, // 'C'
             target_button: 5,
+            selected_event: None,
+            recording: None,
+            timing: Timing::default(),
+            notice: None,
         }
     }
 }
 
 impl MacroDialog {
+    pub(crate) fn cancel_recording(&mut self) {
+        if self.recording.take().is_some() {
+            self.notice = Some("Recording cancelled.".into());
+        }
+    }
+
+    pub(crate) fn select(&mut self, index: usize) {
+        self.selected_macro_idx = index;
+        self.selected_event = None;
+        self.notice = None;
+        self.recording = None;
+    }
+
+    fn edited(&mut self, result: anyhow::Result<()>, selection: Option<usize>) -> bool {
+        match result {
+            Ok(()) => {
+                self.notice = None;
+                self.selected_event = selection;
+                true
+            }
+            Err(err) => {
+                self.notice = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    fn record(&mut self, ui: &mut egui::Ui, current: &mut MacroItem) -> bool {
+        let Some(mut recording) = self.recording.take() else {
+            return false;
+        };
+        ui.colored_label(COLOR_ACCENT_RED_HOVER, "Recording keyboard and mouse");
+        ui.label("Click inside the pad to record mouse buttons. Esc cancels.");
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), 150.),
+            egui::Sense::click_and_drag(),
+        );
+        ui.painter().rect_filled(rect, 4., COLOR_CARD_BG);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!(
+                "{} / {} events",
+                current.events.len() + recording.events.len(),
+                DeviceMacro::MAX_EVENTS
+            ),
+            egui::FontId::proportional(18.),
+            COLOR_TEXT_PRIMARY,
+        );
+        if let Err(err) = ui.input(|input| recording.capture(input, rect)) {
+            self.notice = Some(err.to_string());
+            return false;
+        }
+        ui.label("Stop appends the recording. Cancel discards it.");
+        ui.horizontal(|ui| {
+            if ui.button("Stop recording").clicked() {
+                let start = current.events.len();
+                let result = recording
+                    .finish()
+                    .and_then(|events| current.insert(start, events));
+                return self.edited(result, Some(start));
+            }
+            if !ui.button("Cancel").clicked() {
+                self.recording = Some(recording);
+            }
+            false
+        })
+        .inner
+    }
+
+    fn sequence(&mut self, ui: &mut egui::Ui, current: &mut MacroItem) -> bool {
+        let mut changed = false;
+        let count = current.events.len();
+        let room = count + 2 <= DeviceMacro::MAX_EVENTS;
+        let selection = self.selected_event.filter(|i| *i < count);
+        ui.horizontal(|ui| {
+            ui.strong(format!("Events   {count} / {}", DeviceMacro::MAX_EVENTS));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(room, egui::Button::new("Record")).clicked() {
+                    self.notice = None;
+                    self.recording = Some(Recording::start(self.timing, count));
+                    ui.memory_mut(|m| m.stop_text_input());
+                }
+                egui::ComboBox::from_id_salt("record_delay")
+                    .selected_text(match self.timing {
+                        Timing::Recorded => "Record delays",
+                        Timing::Default => "Default delay",
+                        Timing::Minimum => "Minimum (10 ms)",
+                    })
+                    .width(130.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.timing, Timing::Recorded, "Record delays");
+                        ui.selectable_value(&mut self.timing, Timing::Default, "Default delay");
+                        ui.selectable_value(&mut self.timing, Timing::Minimum, "Minimum (10 ms)");
+                    })
+                    .response
+                    .on_hover_text("Recorded delays use 10 ms steps, limited to 1270 ms.");
+            });
+        });
+        egui::Frame::none()
+            .fill(COLOR_BG_DARK)
+            .inner_margin(6.)
+            .rounding(4.)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("macro_events", &current.id))
+                    .max_height(142.)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if count == 0 {
+                            ui.label("Add a keystroke or record a sequence.");
+                        }
+                        for (index, event) in current.events.iter_mut().enumerate() {
+                            ui.push_id(index, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.monospace(format!("{:02}", index + 1));
+                                    let action = if event.is_release { "Release" } else { "Press" };
+                                    let label = format!(
+                                        "{action}   {}",
+                                        event_name(event.hid_usage).unwrap_or("?")
+                                    );
+                                    if ui
+                                        .add_sized(
+                                            [185., 22.],
+                                            egui::SelectableLabel::new(
+                                                selection == Some(index),
+                                                label,
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_event = Some(index);
+                                        self.new_key_usage = event.hid_usage;
+                                        self.notice = None;
+                                    }
+                                    let mut delay = event.delay_ms.unwrap_or(current.delay_ms);
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut delay)
+                                                .range(10..=1270)
+                                                .speed(10.)
+                                                .suffix(" ms"),
+                                        )
+                                        .on_hover_text("Delay after this event")
+                                        .changed()
+                                    {
+                                        event.delay_ms = Some(((delay + 5) / 10) * 10);
+                                        changed = true;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            event.delay_ms.is_some(),
+                                            egui::Button::new("Default").small(),
+                                        )
+                                        .on_hover_text("Follow the default event delay")
+                                        .clicked()
+                                    {
+                                        event.delay_ms = None;
+                                        changed = true;
+                                    }
+                                });
+                            });
+                        }
+                    });
+            });
+        ui.horizontal(|ui| {
+            for (label, delta) in [("Move up", -1), ("Move down", 1)] {
+                let dest = selection
+                    .and_then(|i| i.checked_add_signed(delta))
+                    .filter(|i| *i < count);
+                if ui
+                    .add_enabled(dest.is_some(), egui::Button::new(label))
+                    .clicked()
+                {
+                    if let (Some(index), Some(to)) = (selection, dest) {
+                        changed |= self.edited(current.move_event(index, to), dest);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(selection.is_some(), egui::Button::new("Delete pair"))
+                .clicked()
+            {
+                if let Some(index) = selection {
+                    current.remove_keystroke(index);
+                    self.selected_event = None;
+                    self.notice = None;
+                    changed = true;
+                }
+            }
+            if ui
+                .add_enabled(count > 0, egui::Button::new("Clear All"))
+                .clicked()
+            {
+                current.events.clear();
+                self.selected_event = None;
+                self.notice = None;
+                changed = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("macro_add_key_combo")
+                .selected_text(event_name(self.new_key_usage).unwrap_or("?"))
+                .width(100.)
+                .show_ui(ui, |ui| {
+                    for &(code, name) in MACRO_KEYS
+                        .iter()
+                        .chain(crate::protocol::buttons::SUPPORTED_HID_KEYS)
+                    {
+                        ui.selectable_value(&mut self.new_key_usage, code, name);
+                    }
+                });
+            let add = ui
+                .add_enabled(room, egui::Button::new("+ Add Keystroke"))
+                .clicked();
+            let insert = ui
+                .add_enabled(
+                    room && selection.is_some(),
+                    egui::Button::new("Insert after"),
+                )
+                .clicked();
+            if add || insert {
+                let pos = if add {
+                    count
+                } else {
+                    selection.map_or(count, |i| i + 1)
+                };
+                let pair = vec![
+                    MacroEvent::press(self.new_key_usage),
+                    MacroEvent::release(self.new_key_usage),
+                ];
+                changed |= self.edited(current.insert(pos, pair), Some(pos + 1));
+            }
+            if ui
+                .add_enabled(selection.is_some(), egui::Button::new("Replace pair"))
+                .clicked()
+            {
+                if let Some(index) = selection {
+                    changed |=
+                        self.edited(current.replace_key(index, self.new_key_usage), selection);
+                }
+            }
+        });
+        if let Some(message) = &self.notice {
+            ui.colored_label(egui::Color32::LIGHT_RED, message);
+        }
+        changed
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -40,22 +301,39 @@ impl MacroDialog {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_size(Vec2::new(540.0, 390.0))
+            .default_size(Vec2::new(690.0, 460.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
                     // Left list of macros
                     ui.vertical(|ui| {
-                        ui.set_width(140.0);
-                        ui.label(egui::RichText::new("Macros:").strong());
+                        ui.set_width(164.0);
+                        if self.recording.is_some() {
+                            ui.disable();
+                        }
+                        ui.strong("Macro library");
                         egui::ScrollArea::vertical()
                             .id_salt("macro_list")
-                            .max_height(240.0)
+                            .max_height(258.0)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 for (idx, m) in macros.iter().enumerate() {
                                     let is_selected = idx == self.selected_macro_idx;
-                                    if ui.selectable_label(is_selected, &m.name).clicked() {
-                                        self.selected_macro_idx = idx;
+                                    if ui
+                                        .add(
+                                            egui::Label::new(egui::RichText::new(&m.name).color(
+                                                if is_selected {
+                                                    COLOR_ACCENT_RED_HOVER
+                                                } else {
+                                                    COLOR_TEXT_PRIMARY
+                                                },
+                                            ))
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.select(idx);
                                     }
                                 }
                             });
@@ -65,14 +343,15 @@ impl MacroDialog {
                             if ui.button("+ Add").clicked() {
                                 macros.push(MacroItem::new_in(macros));
                                 changed = true;
-                                self.selected_macro_idx = macros.len() - 1;
+                                self.select(macros.len() - 1);
                             }
-                            if ui.button("Delete").clicked() && macros.len() > 1 {
+                            if ui
+                                .add_enabled(macros.len() > 1, egui::Button::new("Delete"))
+                                .clicked()
+                            {
                                 macros.remove(self.selected_macro_idx);
                                 changed = true;
-                                if self.selected_macro_idx >= macros.len() {
-                                    self.selected_macro_idx = macros.len().saturating_sub(1);
-                                }
+                                self.select(self.selected_macro_idx.min(macros.len() - 1));
                             }
                         });
                     });
@@ -81,8 +360,12 @@ impl MacroDialog {
 
                     // Right side: Events list and actions
                     ui.vertical(|ui| {
-                        ui.set_width(365.0);
+                        ui.set_width(500.0);
                         if let Some(current) = macros.get_mut(self.selected_macro_idx) {
+                            if self.recording.is_some() {
+                                changed |= self.record(ui, current);
+                                return;
+                            }
                             ui.horizontal(|ui| {
                                 ui.label("Name:");
                                 changed |= ui.text_edit_singleline(&mut current.name).changed();
@@ -127,84 +410,7 @@ impl MacroDialog {
                             });
 
                             ui.add_space(6.0);
-                            ui.label(egui::RichText::new("Events Sequence:").strong());
-
-                            egui::ScrollArea::vertical()
-                                .id_salt("macro_events")
-                                .max_height(160.0)
-                                .show(ui, |ui| {
-                                    egui::Grid::new("macro_events_grid").striped(true).show(
-                                        ui,
-                                        |ui| {
-                                            ui.label(egui::RichText::new("Action").strong());
-                                            ui.label(egui::RichText::new("Key").strong());
-                                            ui.end_row();
-
-                                            let mut to_remove = None;
-                                            for (ev_idx, ev) in
-                                                current.events.iter_mut().enumerate()
-                                            {
-                                                ui.label(if ev.is_release {
-                                                    "Release"
-                                                } else {
-                                                    "Press"
-                                                });
-                                                ui.label(crate::protocol::buttons::hid_key_name(
-                                                    ev.hid_usage,
-                                                ));
-                                                if ui
-                                                    .small_button("×")
-                                                    .on_hover_text("Remove keystroke")
-                                                    .clicked()
-                                                {
-                                                    to_remove = Some(ev_idx);
-                                                }
-                                                ui.end_row();
-                                            }
-
-                                            if let Some(rem_idx) = to_remove {
-                                                current.remove_keystroke(rem_idx);
-                                                changed = true;
-                                            }
-                                        },
-                                    );
-                                });
-
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                egui::ComboBox::from_id_salt("macro_add_key_combo")
-                                    .selected_text(crate::protocol::buttons::hid_key_name(
-                                        self.new_key_usage,
-                                    ))
-                                    .width(96.0)
-                                    .show_ui(ui, |ui| {
-                                        for &(code, name) in
-                                            crate::protocol::buttons::SUPPORTED_HID_KEYS
-                                        {
-                                            ui.selectable_value(
-                                                &mut self.new_key_usage,
-                                                code,
-                                                name,
-                                            );
-                                        }
-                                    });
-                                if ui
-                                    .add_enabled(
-                                        current.events.len() + 2 <= DeviceMacro::MAX_EVENTS,
-                                        egui::Button::new("+ Add Keystroke"),
-                                    )
-                                    .clicked()
-                                {
-                                    changed = true;
-                                    current.events.push(MacroEvent::press(self.new_key_usage));
-                                    current.events.push(MacroEvent::release(self.new_key_usage));
-                                }
-                                if ui.button("Clear All").clicked() {
-                                    changed = true;
-                                    current.events.clear();
-                                }
-                            });
-
+                            changed |= self.sequence(ui, current);
                             ui.add_space(10.0);
                             ui.separator();
                             ui.add_space(6.0);
@@ -281,6 +487,9 @@ impl MacroDialog {
             });
 
         *is_open = open && !assigned;
+        if !*is_open {
+            self.cancel_recording();
+        }
         changed
     }
 }

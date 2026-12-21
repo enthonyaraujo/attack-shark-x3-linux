@@ -770,3 +770,36 @@ fn invalid_later_block_prevents_even_the_initial_button_assignment() {
     assert!(handle.writes.borrow().is_empty());
     assert!(!app.incomplete_upload);
 }
+
+#[test]
+fn recording_is_local_until_stopped_and_focus_loss_discards_the_buffer() {
+    use crate::macros::MacroEvent;
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "Macro Manager");
+    click(&mut app, &ctx, "Clear All");
+    app.save_pending = false;
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: Some(egui::Key::A),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    click(&mut app, &ctx, "Record");
+    frame(&mut app, &ctx, vec![key(true), key(false)]);
+    assert!(app.config.macros[0].events.is_empty());
+    frame(&mut app, &ctx, vec![egui::Event::WindowFocused(false)]);
+    assert!(app.config.macros[0].events.is_empty());
+    assert!(!app.save_pending);
+    click(&mut app, &ctx, "Record");
+    frame(&mut app, &ctx, vec![key(true), key(false)]);
+    click(&mut app, &ctx, "Stop recording");
+    assert!(app.save_pending);
+    let events = &app.config.macros[0].events;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].delay_ms, Some(10));
+    assert_eq!(events[1], MacroEvent::release(4));
+    app.config.validate().unwrap();
+    assert!(handle.writes.borrow().is_empty());
+}

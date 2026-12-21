@@ -87,10 +87,14 @@ fn macro_summary(ui: &mut egui::Ui, profile: &Profile) -> bool {
             };
             ui.add(
                 egui::Label::new(format!(
-                    "Button {} · {playback} · {} events · {} ms · {}",
+                    "Button {} · {playback} · {} events · {} · {}",
                     binding.button,
                     item.events.len(),
-                    item.delay_ms,
+                    if item.events.iter().any(|e| e.delay_ms.is_some()) {
+                        "per-event delays".into()
+                    } else {
+                        format!("{} ms", item.delay_ms)
+                    },
                     item.name
                 ))
                 .truncate(),
@@ -99,9 +103,13 @@ fn macro_summary(ui: &mut egui::Ui, profile: &Profile) -> bool {
                 ui.label(&item.name);
                 ui.horizontal_wrapped(|ui| {
                     for event in &item.events {
-                        let key = crate::protocol::buttons::hid_key_name(event.hid_usage);
+                        let key = crate::protocol::macro_upload::event_name(event.hid_usage)
+                            .unwrap_or("?");
                         let action = if event.is_release { "↑" } else { "↓" };
-                        ui.label(format!("{key}{action}"));
+                        ui.label(format!(
+                            "{key}{action} {} ms",
+                            event.delay_ms.unwrap_or(item.delay_ms)
+                        ));
                     }
                 });
             });
