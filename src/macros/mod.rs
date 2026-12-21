@@ -38,7 +38,20 @@ impl MacroItem {
         Self {
             name: format!("Macro {}", &id["macro_".len()..]),
             id,
+            events: vec![],
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn copy_from_profile(items: &[Self], source: DeviceMacro) -> Self {
+        let name = crate::config::unique_name(&source.name, items.iter().map(|m| m.name.as_str()));
+        Self {
+            id: crate::config::next_id("macro", items.iter().map(|m| m.id.as_str())),
+            name,
+            mode: source.mode,
+            repeat_count: source.repeat_count,
+            delay_ms: source.delay_ms,
+            events: source.events,
         }
     }
 

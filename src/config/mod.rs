@@ -53,6 +53,17 @@ pub(crate) fn next_id<'a>(prefix: &str, ids: impl Iterator<Item = &'a str>) -> S
     format!("{prefix}_{n}")
 }
 
+pub(crate) fn unique_name<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let used: HashSet<_> = names.collect();
+    let mut value = name.to_owned();
+    let mut i = 2;
+    while used.contains(value.as_str()) {
+        value = format!("{name} ({i})");
+        i += 1;
+    }
+    value
+}
+
 fn read_file(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),

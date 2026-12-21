@@ -3,7 +3,7 @@
 
 mod windows;
 
-use super::{next_id, AppConfig};
+use super::{next_id, unique_name, AppConfig};
 use crate::macros::MacroItem;
 use crate::profiles::Profile;
 use crate::protocol::{buttons::ButtonAction, ApplyBurst};
@@ -36,17 +36,6 @@ struct Document {
 enum Item {
     Profile(Profile),
     Macro(MacroItem),
-}
-
-fn unique_name<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let used: std::collections::HashSet<_> = names.collect();
-    let mut value = name.to_owned();
-    let mut i = 2;
-    while used.contains(value.as_str()) {
-        value = format!("{name} ({i})");
-        i += 1;
-    }
-    value
 }
 
 fn check_name(name: &str) -> Result<()> {

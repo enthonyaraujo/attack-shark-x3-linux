@@ -547,6 +547,11 @@ fn macro_library_edits_schedule_a_local_save_without_an_upload() {
     click(&mut app, &ctx, "+ Add");
     assert!(app.save_pending);
     assert_ne!(app.config.macros[0].id, app.config.macros[1].id);
+    assert!(app.config.macros[1].events.is_empty());
+    app.save_pending = false;
+    click(&mut app, &ctx, "+ Add Keystroke");
+    assert!(app.save_pending);
+    assert_eq!(app.config.macros[1].events.len(), 2);
     app.save_pending = false;
     click(&mut app, &ctx, "Clear All");
     assert!(app.save_pending);
@@ -922,5 +927,31 @@ fn profile_controls_fit_the_minimum_window_with_the_application_font() {
             "{label} is wrapped or clipped"
         );
     }
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn a_profile_sequence_can_be_edited_without_changing_the_original() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    let mut saved = app.config.macros[0].to_device_macro();
+    saved.events[0].delay_ms = Some(60);
+    saved.mode = crate::macros::PlaybackMode::WhileHeld;
+    app.config.profiles.profiles[0] = Profile::default().with_macro(5, &saved).unwrap();
+    click(&mut app, &ctx, "Macro Manager");
+    click(&mut app, &ctx, "Copy from profile");
+    let item = &app.config.macros[1];
+    assert_eq!(item.name, "Macro 1 (2)");
+    assert_eq!(
+        item.to_device_macro().build_block().unwrap(),
+        saved.build_block().unwrap()
+    );
+    click(&mut app, &ctx, "Clear All");
+    assert!(app.config.macros[1].events.is_empty());
+    assert_eq!(
+        app.config.profiles.active_profile().macro_bindings[0].sequence,
+        saved
+    );
+    app.config.validate().unwrap();
     assert!(handle.writes.borrow().is_empty());
 }

@@ -300,6 +300,7 @@ impl MacroDialog {
         let mut changed = false;
         let mut open = *is_open;
         let mut assigned = false;
+        let mut copy = None;
         egui::Window::new("Macro Manager — Attack Shark X3")
             .open(&mut open)
             .collapsible(false)
@@ -462,6 +463,27 @@ impl MacroDialog {
                                             );
                                         }
                                     });
+                                if let Some(profile) = &local_profile {
+                                    let binding = profile
+                                        .macro_bindings
+                                        .iter()
+                                        .find(|b| b.button == self.target_button);
+                                    let response = ui
+                                        .add_enabled(
+                                            binding.is_some(),
+                                            egui::Button::new("Copy from profile"),
+                                        )
+                                        .on_disabled_hover_text("No saved sequence on this button.");
+                                    if let Some(binding) = binding {
+                                        let tip = format!(
+                                            "Add “{}” to the library for editing",
+                                            binding.sequence.name
+                                        );
+                                        if response.on_hover_text(tip).clicked() {
+                                            copy = Some(binding.sequence.clone());
+                                        }
+                                    }
+                                }
                             });
                             let can_assign =
                                 !current.events.is_empty() && !current.name.trim().is_empty();
@@ -512,6 +534,11 @@ impl MacroDialog {
                 });
             });
 
+        if let Some(sequence) = copy {
+            macros.push(MacroItem::copy_from_profile(macros, sequence));
+            self.select(macros.len() - 1);
+            changed = true;
+        }
         *is_open = open && !assigned;
         if !*is_open {
             self.cancel_recording();
