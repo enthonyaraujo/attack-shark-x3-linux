@@ -10,6 +10,7 @@ use crate::protocol::{
     sensor::SensorConfig,
 };
 
+#[derive(Default)]
 pub struct PerfPanel {
     pub expanded_polling: bool,
     pub expanded_attribute: bool,
@@ -19,21 +20,7 @@ pub struct PerfPanel {
     pub expanded_ripple: bool,
     pub expanded_angle_snap: bool,
     pub expanded_motion_sync: bool,
-}
-
-impl Default for PerfPanel {
-    fn default() -> Self {
-        Self {
-            expanded_polling: false,
-            expanded_attribute: false,
-            expanded_power: false,
-            expanded_lod: false,
-            expanded_debounce: false,
-            expanded_ripple: false,
-            expanded_angle_snap: false,
-            expanded_motion_sync: false,
-        }
-    }
+    desktop: super::desktop_settings::DesktopSettings,
 }
 
 impl PerfPanel {
@@ -96,6 +83,7 @@ impl PerfPanel {
                             .color(COLOR_TEXT_SECONDARY)
                             .size(11.0),
                     );
+                    self.desktop.show(ui);
                 });
         }
 

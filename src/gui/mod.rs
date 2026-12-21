@@ -1,6 +1,7 @@
 //! Native GUI module for Attack Shark X3 Linux configuration.
 
 pub mod buttons_panel;
+mod desktop_settings;
 pub mod dpi_panel;
 pub(crate) mod file_dialog;
 pub mod macro_dialog;
