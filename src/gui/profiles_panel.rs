@@ -66,7 +66,14 @@ impl ProfilesPanel {
                                 .max_height(list_h)
                                 .show(ui, |ui| {
                                     if profiles.mouse.is_some() {
-                                        ui.colored_label(COLOR_CONNECTED_GREEN, "Mouse settings · 2.4 GHz");
+                                        let label = match connection {
+                                            ConnectionType::WiredUsb => "Mouse settings · USB",
+                                            ConnectionType::Wireless24G => {
+                                                "Mouse settings · 2.4 GHz"
+                                            }
+                                            _ => "Mouse settings",
+                                        };
+                                        ui.colored_label(COLOR_CONNECTED_GREEN, label);
                                     }
                                     let active_idx = profiles.active_index;
                                     for i in 0..profiles.profiles.len() {

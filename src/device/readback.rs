@@ -1,5 +1,5 @@
 //! Experimental Beken mailbox. Only request known reports, never send config payloads.
-use super::manager::{HidBackend, HidHandle};
+use super::manager::{ConnectionType, HidBackend, HidHandle};
 use crate::protocol::{buttons::*, checksum::verify_checksum, sensor::raw_to_dpi, *};
 use anyhow::{bail, ensure, Context, Result};
 use std::time::Duration;
@@ -39,10 +39,19 @@ fn terminal_error(error: &anyhow::Error) -> bool {
 fn request<const N: usize>(
     dev: &dyn HidHandle,
     backend: &dyn HidBackend,
+    connection: ConnectionType,
     id: u8,
 ) -> Result<[u8; N]> {
-    let query = [MAILBOX, id, N as u8 - 2, 0, 1, 0, 0, 0];
-    // A GET can stall the next SET on the FA60. Share the stall budget
+    // Both transports request the logical size. Only FA60 adds two bytes
+    // to the reply and its declared size. Checksum offsets stay the same.
+    let logical_len = N - 2;
+    let reply_len = match connection {
+        ConnectionType::WiredUsb => logical_len,
+        ConnectionType::Wireless24G => N,
+        _ => bail!("Mouse disconnected before read"),
+    };
+    let query = [MAILBOX, id, logical_len as u8, 0, 1, 0, 0, 0];
+    // A GET can stall the next SET on either transport. Share the stall budget
     // across both exchanges, and only ever resend this read-only request.
     let mut stalls_left = 2;
     let mut retried = false;
@@ -62,7 +71,7 @@ fn request<const N: usize>(
         } else {
             STATUS_POLLS
         };
-        match receive(dev, backend, id, polls) {
+        match receive(dev, backend, id, polls, reply_len) {
             Err(error) if !retried && !terminal_error(&error) => {
                 retried = true;
                 backend.wait(RETRY_DELAY);
@@ -80,6 +89,7 @@ fn receive<const N: usize>(
     backend: &dyn HidBackend,
     id: u8,
     polls: usize,
+    reply_len: usize,
 ) -> Result<[u8; N]> {
     let mut status = [0; 8];
     let mut invalid = None;
@@ -99,22 +109,22 @@ fn receive<const N: usize>(
         let mut frame = [0; N];
         frame[0] = id;
         let n = dev
-            .get_feature_report(&mut frame)
+            .get_feature_report(&mut frame[..reply_len])
             .with_context(|| format!("Reading feature 0x{id:02X}"))?;
-        if n == N && frame[..3] == [id, N as u8, PROFILE_INDEX] {
+        if n == reply_len && frame[..3] == [id, reply_len as u8, PROFILE_INDEX] {
             return Ok(frame);
         }
         // A0 01 can precede the matching data. Poll again within the same
         // budget before issuing another request, always with fresh buffers.
         debug!(
-            "Discarding 0x{id:02X} response ({n}/{N} bytes, header {:02X?})",
+            "Discarding 0x{id:02X} response ({n}/{reply_len} bytes, header {:02X?})",
             &frame[..n.min(3)]
         );
         invalid = Some((n, [frame[0], frame[1], frame[2]]));
     }
     if let Some((n, header)) = invalid {
         bail!(
-            "Unexpected or short 0x{id:02X} reply ({n}/{N} bytes, header {:02X?})",
+            "Unexpected or short 0x{id:02X} reply ({n}/{reply_len} bytes, header {:02X?})",
             &header[..n.min(3)]
         );
     }
@@ -130,29 +140,31 @@ pub struct MouseSettings {
     pub buttons: ButtonConfig,
 }
 
-pub(super) fn probe(dev: &dyn HidHandle, backend: &dyn HidBackend) -> Result<MouseSettings> {
-    // On the tested FA60 the answer includes the profile at byte 2 and
-    // two extra bytes in the transfer. Checksum positions do not move.
-    let version = request::<10>(dev, backend, VERSION)?;
+pub(super) fn probe(
+    dev: &dyn HidHandle,
+    backend: &dyn HidBackend,
+    connection: ConnectionType,
+) -> Result<MouseSettings> {
+    let version = request::<10>(dev, backend, connection, VERSION)?;
     let firmware = u16::from_be_bytes([version[3], version[4]]);
     ensure!(
         version[3] == 0x10,
         "Unsupported firmware signature 0x{firmware:04X}"
     );
-    let poll = request::<{ LEN_REPORT_POLLING + 2 }>(dev, backend, REPORT_POLLING)?;
+    let poll = request::<{ LEN_REPORT_POLLING + 2 }>(dev, backend, connection, REPORT_POLLING)?;
     ensure!(poll[4] == !poll[3], "Invalid polling complement");
     let polling_rate = PollingRate::from_wire_code(poll[3]).context("Unknown polling code")?;
     ensure!(
         build_polling_report(polling_rate)[3..] == poll[3..LEN_REPORT_POLLING],
         "Unrecognized polling data"
     );
-    let dpi = request::<{ LEN_REPORT_SENSOR + 2 }>(dev, backend, REPORT_SENSOR)?;
+    let dpi = request::<{ LEN_REPORT_SENSOR + 2 }>(dev, backend, connection, REPORT_SENSOR)?;
     let sensor = decode_sensor(&dpi)?;
-    let energy = request::<{ LEN_REPORT_POWER + 2 }>(dev, backend, REPORT_POWER)?;
+    let energy = request::<{ LEN_REPORT_POWER + 2 }>(dev, backend, connection, REPORT_POWER)?;
     let power = decode_power(&energy)?;
-    let mapping = request::<{ LEN_REPORT_BUTTONS + 2 }>(dev, backend, REPORT_BUTTONS)?;
+    let mapping = request::<{ LEN_REPORT_BUTTONS + 2 }>(dev, backend, connection, REPORT_BUTTONS)?;
     let buttons = decode_buttons(&mapping)?;
-    debug!("Verified all five wireless reports for firmware 0x{firmware:04X}");
+    debug!("Verified all five {connection:?} reports for firmware 0x{firmware:04X}");
     Ok(MouseSettings {
         firmware,
         polling_rate,

@@ -111,7 +111,7 @@ impl Profile {
 pub struct ProfileManager {
     pub profiles: Vec<Profile>,
     pub active_index: usize,
-    /// A wireless snapshot is never persisted over the selected local profile.
+    /// A mouse snapshot is never persisted over the selected local profile.
     #[serde(skip)]
     pub mouse: Option<Profile>,
 }

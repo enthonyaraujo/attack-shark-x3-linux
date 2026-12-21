@@ -32,7 +32,7 @@
 - **Local Persistence**:
   - Windows stores profiles in `%APPDATA%\Attack SharkX3Mouse\ms_1\pro.data`.
   - Windows stores macros in `%APPDATA%\Attack SharkX3Mouse\ms_1\macro.data`.
-  - The tested X3 receiver returned configuration data after a [0xA0 request and readiness check](usb-protocol.md#6-wireless-settings-readback). A direct GET alone was insufficient. Named profiles and macro sequences stay local.
+  - The tested X3 returned configuration data over USB and 2.4 GHz after a [0xA0 request and readiness check](usb-protocol.md#6-settings-readback). A direct GET alone was insufficient. Named profiles and macro sequences stay local.
 
 ### X3 macro encoding
 

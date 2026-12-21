@@ -224,7 +224,7 @@ impl AttackSharkApp {
                 }
             }
             Err(error) => {
-                tracing::warn!("Wireless readback unavailable: {error:#}");
+                tracing::warn!("Mouse readback unavailable: {error:#}");
                 if self.config.profiles.mouse.take().is_some() {
                     self.reset_editors();
                 }
@@ -238,11 +238,11 @@ impl AttackSharkApp {
     }
 
     fn sync_mouse_settings(&mut self, ctx: &egui::Context) {
-        let path = self
+        let target = self
             .device
-            .wireless_path()
+            .readback_target()
             .filter(|_| self.config.auto_connect);
-        let can_read = path.is_some();
+        let can_read = target.is_some();
         let sleeping = self.device.battery_status.is_some_and(|b| b.is_sleeping);
         let reconnected = self.connection_id != self.device.connection_id();
         if reconnected {
@@ -250,7 +250,7 @@ impl AttackSharkApp {
             // Invalidate even a pending read if the kernel reused the same path.
             self.receiver_sync.observe(None, false);
         }
-        if self.receiver_sync.observe(path, sleeping) || reconnected {
+        if self.receiver_sync.observe(target, sleeping) || reconnected {
             if self.verification.take().is_some() {
                 self.set_status("Connection changed. Previous changes are unverified.");
             }
@@ -467,7 +467,7 @@ impl AttackSharkApp {
         };
         match result {
             Ok((message, check)) => {
-                if self.config.auto_connect && self.device.wireless_path().is_some() {
+                if self.config.auto_connect && self.device.readback_target().is_some() {
                     self.verification = Some(check);
                 }
                 self.set_status(message);

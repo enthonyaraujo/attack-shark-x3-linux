@@ -5,15 +5,17 @@ use std::rc::Rc;
 
 fn app_with_mouse(pid: u16) -> (AttackSharkApp, Rc<MockHandleState>) {
     let (device, handle) = connected_mouse(pid);
-    let app = AttackSharkApp::from_parts(AppConfig::default(), device, None, channel().1);
+    let mut app = AttackSharkApp::from_parts(AppConfig::default(), device, None, channel().1);
+    // Keep the mock connection from spawning a physical HID worker.
+    app.receiver_sync
+        .observe(app.device.readback_target(), false);
+    app.receiver_sync.use_local();
     (app, handle)
 }
 
 #[test]
 fn failed_read_then_polling_edit_never_sends_a_default_profile() {
     let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
-    app.receiver_sync.observe(app.device.wireless_path(), false);
-    app.receiver_sync.use_local();
     app.receiver_sync.failed = true;
     app.perf_panel.expanded_polling = true;
     click(&mut app, &egui::Context::default(), "500Hz");
@@ -64,8 +66,6 @@ fn renaming_a_profile_is_local_and_preserves_the_dpi_draft() {
 
 fn show_mouse(app: &mut AttackSharkApp) {
     use crate::protocol::{buttons::ButtonAction, LiftOffDistance, PowerConfig};
-    app.receiver_sync.observe(app.device.wireless_path(), false);
-    app.receiver_sync.use_local();
     app.finish_read(Ok(crate::device::MouseSettings {
         firmware: 0x1000,
         sensor: crate::protocol::SensorConfig {
@@ -157,6 +157,27 @@ fn edit_second_dpi(app: &mut AttackSharkApp, ctx: &egui::Context) {
         .unwrap();
     let pos = second - Vec2::new(0., 60.);
     click_at(app, ctx, pos);
+}
+
+#[test]
+fn verified_snapshots_show_the_correct_connection_without_writing() {
+    for (pid, label) in [
+        (PRODUCT_ID_24G, "Mouse settings · 2.4 GHz"),
+        (crate::protocol::PRODUCT_ID_WIRED, "Mouse settings · USB"),
+    ] {
+        let (mut app, handle) = app_with_mouse(pid);
+        let saved = toml::to_string(&app.config).unwrap();
+        show_mouse(&mut app);
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label)));
+        assert_eq!(toml::to_string(&app.config).unwrap(), saved);
+        assert!(handle.writes.borrow().is_empty());
+    }
 }
 
 #[test]
@@ -269,8 +290,6 @@ fn profile_preview_identifies_disabled_stages_and_preset_shortcuts() {
 #[test]
 fn local_macro_requires_confirmation_before_replacing_button_table() {
     let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
-    app.receiver_sync.observe(app.device.wireless_path(), false);
-    app.receiver_sync.use_local();
     app.receiver_sync.failed = true;
     let ctx = egui::Context::default();
     let original = app.config.profiles.active_profile().buttons.clone();
@@ -451,16 +470,17 @@ fn failed_verification_prevents_future_automatic_writes() {
 }
 
 #[test]
-fn only_verify_when_wireless_reads_are_enabled() {
+fn verify_both_transports_only_when_reads_are_enabled() {
     for (pid, enabled) in [
         (PRODUCT_ID_24G, false),
+        (crate::protocol::PRODUCT_ID_WIRED, false),
         (crate::protocol::PRODUCT_ID_WIRED, true),
         (PRODUCT_ID_24G, true),
     ] {
         let (mut app, handle) = app_with_mouse(pid);
         app.config.auto_connect = enabled;
         app.send_request(WriteRequest::Profile);
-        assert_eq!(app.verification.is_some(), enabled && pid == PRODUCT_ID_24G);
+        assert_eq!(app.verification.is_some(), enabled);
         if app.verification.is_some() {
             app.finish_read(Ok(snapshot(&app)));
             assert!(app.config.profiles.mouse.is_none());
@@ -490,8 +510,6 @@ fn disconnect_cancels_verification_and_does_not_claim_sleep() {
 #[test]
 fn a_read_failure_alone_does_not_indicate_sleep() {
     let (mut app, _) = app_with_mouse(PRODUCT_ID_24G);
-    app.receiver_sync.observe(app.device.wireless_path(), false);
-    app.receiver_sync.use_local();
     app.receiver_sync.failed = true;
     let ctx = egui::Context::default();
     for (awake, message) in [(1, "Could not read"), (0, "Mouse asleep")] {
@@ -850,8 +868,6 @@ fn profile_transfer_from_live_mode_creates_a_copy_without_writing_or_replacing()
     let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("profile.pro");
-    app.receiver_sync.observe(app.device.wireless_path(), false);
-    app.receiver_sync.use_local();
     click(&mut app, &ctx, "Export profile");
     app.file_dialog.as_mut().unwrap().filename = path.display().to_string();
     click(&mut app, &ctx, "Save file");

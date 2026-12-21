@@ -38,7 +38,7 @@ A native, independent, and open-source **Rust** implementation for configuring t
   - Record or insert keyboard and mouse actions. Use **Assign & Upload** to send up to 50 events (25 press/release pairs). Keep at least one left-click button.
   - New macros default to one run. Existing macros saved with `slot = 2` retain **While held**.
 - **Profiles and Persistence**:
-  - Experimental **Mouse settings** view for compatible 2.4 GHz receivers. The app reads DPI, sensor options, power, polling rate and button assignments on connection.
+  - Experimental **Mouse settings** view for compatible X3 mice on wired USB and 2.4 GHz. The app reads DPI, sensor options, power, polling rate and button assignments on connection.
   - Select **Copy** in this view to save a separate local copy. Selecting, renaming, adding, deleting or resetting a saved profile only changes local data. Macro sequences remain local until uploaded.
   - Automatic persistence in `~/.config/attack-shark-x3/config.toml`.
 - **Native Graphical Interface**:
@@ -127,17 +127,20 @@ different button action before applying the profile. If an upload stops,
 the mouse may have an incomplete sequence. Check the assignments and explicitly
 reapply the intended profile before using those buttons.
 
-## Checking wireless settings
+## Checking mouse settings
 
-Wake the X3 and disconnect the USB cable before opening the app. A successful
-read shows **Mouse settings · 2.4 GHz** without changing your saved profiles.
+Connect the X3 with a USB data cable or wake it on the 2.4 GHz receiver.
+If both are present, the app uses the cable. A successful read shows
+**Mouse settings · USB** or **Mouse settings · 2.4 GHz** without changing
+your saved profiles.
 In this view, changing the polling rate or a button sends the updated settings
 using the values read from the mouse. DPI edits wait for **Apply DPI**. Resetting
 the mouse requires confirmation.
 
-**Local profile** appears on wired USB, after a failed read, when you select a
+**Local profile** appears after a failed read, when you select a
 saved profile or when `auto_connect = false`. Edits stay on this computer.
-If the receiver stops responding, move the mouse and choose **Read mouse**.
+If a read fails, check the cable or wake the wireless mouse, then choose
+**Read mouse**.
 A timeout alone does not mean the mouse is asleep. The app shows **Device
 Sleep!** only when the receiver reports sleep and can retry a failed read
 when the mouse wakes.
@@ -150,20 +153,20 @@ the entire button table and uploading its macros. In the live **Mouse settings**
 view, this action uploads only the selected sequence. Cancel a confirmation or
 press Esc to leave the mouse unchanged.
 
-With wireless readback enabled, the app checks the settings after sending
+With automatic readback enabled, the app checks the settings after sending
 them. Keep the mouse active until verification finishes. If the values differ,
-the live view shows what the receiver returned. A failed check leaves edits
+the live view shows what the X3 returned. A failed check leaves edits
 local. The app never resends changes to resolve a mismatch. For macros, it
 can verify the button assignment only. Test the sequence separately.
 
-To diagnose the receiver from a source checkout, close the GUI and run
+To check the active connection from a source checkout, close the GUI and run
 
 ```sh
 cargo run --locked -- --diagnose-readback
 ```
 
 This sends only read requests. It does not apply settings or save a profile.
-See [wireless readback and validation](docs/usb-protocol.md#6-wireless-settings-readback)
+See [readback and validation](docs/usb-protocol.md#6-settings-readback)
 for the supported layout and the hardware test procedure.
 
 ## Installation and Execution

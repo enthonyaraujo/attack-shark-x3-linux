@@ -405,15 +405,24 @@ impl DeviceManager {
         self.battery_status
     }
 
-    pub(crate) fn wireless_path(&self) -> Option<&CStr> {
-        self.config_path.as_deref().filter(|_| self.connection_type == ConnectionType::Wireless24G)
+    pub(crate) fn readback_target(&self) -> Option<(&CStr, ConnectionType)> {
+        self.config_path
+            .as_deref()
+            .filter(|_| self.connection_type.is_connected())
+            .map(|path| (path, self.connection_type))
     }
 
-    /// Use a separate handle on the worker, scoped to the receiver that triggered the read.
-    pub(crate) fn read_receiver(path: &CStr) -> Result<super::MouseSettings> {
+    /// The worker must reopen the same path and transport that triggered the read.
+    pub(crate) fn read_mouse(
+        path: &CStr,
+        connection: ConnectionType,
+    ) -> Result<super::MouseSettings> {
         let mut manager = Self::new();
         manager.refresh_connection();
-        anyhow::ensure!(manager.wireless_path() == Some(path), "Receiver changed before read");
+        anyhow::ensure!(
+            manager.readback_target() == Some((path, connection)),
+            "Mouse connection changed before read"
+        );
         manager.read_settings()
     }
 
@@ -424,9 +433,8 @@ impl DeviceManager {
     }
 
     fn read_settings(&self) -> Result<super::MouseSettings> {
-        anyhow::ensure!(self.connection_type != ConnectionType::WiredUsb, "Readback requires the 2.4 GHz receiver with the cable disconnected");
         let dev = self.config_device.as_deref().ok_or_else(|| self.missing_config_error())?;
-        super::readback::probe(dev, self.backend.as_ref())
+        super::readback::probe(dev, self.backend.as_ref(), self.connection_type)
     }
 
     /// A reopened handle is a new session, even if Linux reused the hidraw path.
@@ -634,7 +642,7 @@ pub(crate) mod tests {
         reads: RefCell<Vec<Result<Vec<u8>>>>,
         send_errors: RefCell<Vec<anyhow::Error>>,
         pub(crate) fail_on_write: std::cell::Cell<Option<usize>>,
-        feature_ids: RefCell<Vec<u8>>,
+        features: RefCell<Vec<(u8, usize)>>,
     }
 
     impl MockHandleState {
@@ -646,7 +654,7 @@ pub(crate) mod tests {
                 reads: RefCell::new(Vec::new()),
                 send_errors: RefCell::default(),
                 fail_on_write: std::cell::Cell::default(),
-                feature_ids: RefCell::default(),
+                features: RefCell::default(),
             })
         }
 
@@ -673,7 +681,7 @@ pub(crate) mod tests {
         }
 
         fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
-            self.0.feature_ids.borrow_mut().push(buf[0]);
+            self.0.features.borrow_mut().push((buf[0], buf.len()));
             self.read_timeout(buf, 0)
         }
 
@@ -842,15 +850,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn wireless_stall_budget_is_bounded_even_for_cached_handles() {
-        for (pid, limit) in [(PRODUCT_ID_24G, 3), (PRODUCT_ID_WIRED, 1)] {
+    fn stall_budget_is_bounded_even_for_cached_handles() {
+        for pid in [PRODUCT_ID_24G, PRODUCT_ID_WIRED] {
             let (mut mgr, handle) = connected_mouse(pid);
             handle
                 .send_errors
                 .borrow_mut()
                 .extend((0..8).map(|_| anyhow!("ioctl (SFEATURE): Broken pipe")));
             assert!(mgr.send_burst(&sample_burst()).is_err());
-            assert_eq!(handle.writes.borrow().len(), limit);
+            assert_eq!(handle.writes.borrow().len(), 3);
             assert!(handle
                 .writes
                 .borrow()
@@ -911,7 +919,7 @@ pub(crate) mod tests {
             .extend((0..8).map(|_| anyhow!("Broken pipe")));
         assert!(mgr.read_settings().is_err());
         assert_eq!(handle.writes.borrow().len(), 3);
-        assert!(handle.feature_ids.borrow().is_empty());
+        assert!(handle.features.borrow().is_empty());
 
         let (mgr, handle) = connected_mouse(PRODUCT_ID_24G);
         for _ in 0..30 {
@@ -954,8 +962,20 @@ pub(crate) mod tests {
             [0xa0, 8, 59, 0, 1, 0, 0, 0],
         ]);
         assert_eq!(
-            *handle.feature_ids.borrow(),
-            [0xa0, 0xa0, 11, 0xa0, 6, 0xa0, 4, 0xa0, 5, 0xa0, 8]
+            *handle.features.borrow(),
+            [
+                (0xa0, 8),
+                (0xa0, 8),
+                (11, 10),
+                (0xa0, 8),
+                (6, 11),
+                (0xa0, 8),
+                (4, 58),
+                (0xa0, 8),
+                (5, 17),
+                (0xa0, 8),
+                (8, 61),
+            ]
         );
         assert_eq!(state.borrow().waits, [500, 100, 500, 500, 500, 500].map(Duration::from_millis));
     }
@@ -978,24 +998,86 @@ pub(crate) mod tests {
         for frame in frames {
             handle.reads.borrow_mut().extend([Ok(vec![0xa0, 1]), Ok(frame)]);
         }
-        let settings = crate::device::readback::probe(&MockHandle(handle), &MockBackend(state)).unwrap();
+        let settings = crate::device::readback::probe(
+            &MockHandle(handle),
+            &MockBackend(state),
+            ConnectionType::Wireless24G,
+        )
+        .unwrap();
         assert_eq!(settings.polling_rate, PollingRate::Hz1000);
         assert_eq!(settings.sensor.dpi_stages[settings.sensor.active_stage], 800);
         assert_eq!(settings.power.key_debounce_ms, 8);
         assert_eq!(settings.buttons, ButtonConfig::default());
     }
 
+    fn queue_usb_snapshot(handle: &MockHandleState) {
+        queue_snapshot(handle);
+        for reply in handle.reads.borrow_mut().iter_mut().skip(1).step_by(2) {
+            let frame = reply.as_mut().unwrap();
+            frame[1] -= 2;
+            frame.truncate(usize::from(frame[1]));
+        }
+    }
+
     #[test]
-    fn wired_device_never_receives_experimental_read_requests() {
-        let state = Rc::new(RefCell::new(SharedMockState::default()));
-        let handle = MockHandleState::new("wired");
-        state.borrow_mut().devices.push(dev_entry(PRODUCT_ID_WIRED, 2, CONFIG_USAGE_PAGE, "/dev/wired"));
-        state.borrow_mut().open_results.insert(CString::new("/dev/wired").unwrap(), vec![Ok(handle.clone())]);
-        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state)));
-        assert!(mgr.diagnose_readback().is_err());
-        assert_eq!(mgr.connection_type, ConnectionType::WiredUsb);
-        assert!(mgr.wireless_path().is_none());
-        assert!(handle.writes.borrow().is_empty());
+    fn wired_readback_uses_logical_lengths_and_never_sends_settings() {
+        let (mut mgr, handle) = connected_mouse(PRODUCT_ID_WIRED);
+        queue_usb_snapshot(&handle);
+        handle
+            .send_errors
+            .borrow_mut()
+            .push(std::io::Error::from_raw_os_error(32).into());
+        let settings = mgr.diagnose_readback().unwrap();
+        assert_eq!(settings.firmware, 0x1000);
+        assert_eq!(settings.sensor, SensorConfig::default());
+        assert_eq!(settings.buttons, ButtonConfig::default());
+        assert_eq!(settings.power, PowerConfig::default());
+        assert_eq!(settings.polling_rate, PollingRate::Hz500);
+        let writes = handle.writes.borrow();
+        assert_eq!(writes.len(), 6);
+        assert_eq!(writes[0], writes[1]);
+        for (query, (id, len)) in
+            writes[1..]
+                .iter()
+                .zip([(11, 8), (6, 9), (4, 56), (5, 15), (8, 59)])
+        {
+            assert_eq!(query, &[0xa0, id, len, 0, 1, 0, 0, 0]);
+        }
+        assert_eq!(
+            *handle.features.borrow(),
+            [
+                (0xa0, 8),
+                (11, 8),
+                (0xa0, 8),
+                (6, 9),
+                (0xa0, 8),
+                (4, 56),
+                (0xa0, 8),
+                (5, 15),
+                (0xa0, 8),
+                (8, 59),
+            ]
+        );
+    }
+
+    #[test]
+    fn wired_readback_rejects_wireless_lengths_short_frames_and_bad_checksums() {
+        for fault in 0..4 {
+            let (mgr, handle) = connected_mouse(PRODUCT_ID_WIRED);
+            queue_usb_snapshot(&handle);
+            {
+                let mut replies = handle.reads.borrow_mut();
+                let buttons = replies.last_mut().unwrap().as_mut().unwrap();
+                match fault {
+                    0 => buttons[1] += 2,
+                    1 => buttons.truncate(58),
+                    2 => buttons[2] = 2,
+                    _ => buttons[3] ^= 1,
+                }
+            }
+            assert!(mgr.read_settings().is_err());
+            assert!(handle.writes.borrow().iter().all(|q| q[0] == 0xa0));
+        }
     }
 
     #[test]
@@ -1046,7 +1128,7 @@ pub(crate) mod tests {
         let error = mgr.read_settings().unwrap_err();
         assert!(error.to_string().contains("not ready for 0x0B"));
         assert_eq!(handle.writes.borrow().len(), 2);
-        assert_eq!(*handle.feature_ids.borrow(), [0xa0; 30]);
+        assert_eq!(*handle.features.borrow(), [(0xa0, 8); 30]);
     }
 
     #[test]

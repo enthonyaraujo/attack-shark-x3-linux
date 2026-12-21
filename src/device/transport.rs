@@ -21,7 +21,7 @@ pub(super) fn stalled(error: &anyhow::Error) -> bool {
         .ends_with("ioctl (SFEATURE): Broken pipe")
 }
 
-// The FA60 can stall its first SET after a feature GET, even after a pause.
+// Both FA60 and FA61 can stall their first SET after a feature GET, even after a pause.
 // Only retry the fixed lead-in, on the original handle, before any payload.
 fn start(
     connection: ConnectionType,
@@ -29,11 +29,11 @@ fn start(
     send: &mut impl FnMut(&[u8]) -> Result<()>,
     wait: &mut impl FnMut(Duration),
 ) -> Result<()> {
-    if connection == ConnectionType::Wireless24G && lead == crate::protocol::build_commit_report() {
+    if connection.is_connected() && lead == crate::protocol::build_commit_report() {
         for ms in [100, 500] {
             match send(lead) {
                 Err(error) if stalled(&error) => {
-                    tracing::debug!("Receiver stalled before 0x0C, waiting {ms} ms");
+                    tracing::debug!("Mouse stalled before 0x0C, waiting {ms} ms");
                     wait(Duration::from_millis(ms));
                 }
                 result => return result,
@@ -218,7 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn a_wireless_stall_never_replays_payloads_or_custom_headers() {
+    fn a_stall_never_replays_payloads_or_custom_headers() {
+        for connection in [ConnectionType::Wireless24G, ConnectionType::WiredUsb] {
+            check_stall_at_each_report(connection);
+        }
+    }
+
+    fn check_stall_at_each_report(connection: ConnectionType) {
         let mut burst = burst(PollingRate::Hz500);
         for at in [1, 2, 3, 4, 0] {
             if at == 0 {
@@ -226,7 +232,7 @@ mod tests {
             }
             let mut calls = 0;
             let result = send_burst(
-                ConnectionType::Wireless24G,
+                connection,
                 &burst,
                 |_| {
                     calls += 1;

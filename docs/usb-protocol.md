@@ -22,8 +22,8 @@ Settings reports `0x04`, `0x05`, `0x06` and `0x08` share this header.
 | `0x06` | 9 bytes | **Polling Rate** (125 Hz, 250 Hz, 500 Hz, 1000 Hz) |
 | `0x08` | 59 bytes | **18-slot Button Table** (actions, shortcuts, macros) |
 | `0x09` | 64 bytes | **Macro upload** (three transfers per block) |
-| `0xA0` | 8 bytes | **Wireless read request and status** |
-| `0x0B` | 10 bytes returned | **Firmware signature** |
+| `0xA0` | 8 bytes | **Read request and status** |
+| `0x0B` | 8 bytes via USB, 10 via 2.4 GHz | **Firmware signature** |
 
 ## 2. Integrity & Checksums
 
@@ -49,7 +49,7 @@ Each parameter byte is encoded as `[value, 0xFF - value]`.
 ## 3. Transmission Sequence (Apply Burst)
 
 The GUI sends a burst directly for an edit only when it has a validated
-wireless snapshot for the current connection. Pending DPI edits stay outside
+snapshot for the current connection. Pending DPI edits stay outside
 the burst until **Apply DPI**. Applying a local profile or resetting the mouse
 requires explicit confirmation. Assigning a macro from a local profile also
 requires confirmation because report `0x08` replaces the entire button table.
@@ -85,10 +85,12 @@ blocks local uploads if a button has only a macro slot. A local assignment
 sends the selected block first, followed by the other bound blocks without
 repeating `0x0C` or `0x08`. Live edits only upload the selected block.
 
-On the FA60 a feature GET can stall the next SET even after several seconds.
+On the FA60 and FA61 a feature GET can stall the next SET. On the FA60
+this also happened after several seconds.
 Only the fixed `0x0C` lead-in can be retried on a broken pipe, twice on
 the same handle after 100 and 500 ms. No settings or macro page has been
-sent at this point. The first failed payload stops the transfer. The app keeps the previous local
+sent at this point. The first failed payload stops the transfer. The app
+keeps the previous local
 assignment, warns about incomplete device state and never attempts an automatic
 rollback. Reapply the intended sequences explicitly after checking the device.
 
@@ -123,13 +125,15 @@ See the [X3 executable evidence](reverse-engineering.md#x3-macro-encoding).
   - **Config write NACK / error**: `03 10 ff ff 00`.
 - Over wired USB (`PID 0xFA61`), the mouse does not emit `03 10 40 ...` battery reports; the official software displays `"Charging..."`.
 
-## 6. Wireless settings readback
+## 6. Settings readback
 
 The [report in issue #7](https://github.com/enthonyaraujo/attack-shark-x3-linux/issues/7)
-suggested the mailbox handshake. On the tested `1D57:FA60` X3, send
+suggested the mailbox handshake. On both tested X3 connections, send
 `A0 <id> <length> 00 01 00 00 00` as a feature report. Wait 500 ms,
 then read `A0` up to ten times at 100 ms intervals. When the first two
-bytes are `A0 01`, read the requested feature using **length + 2** bytes.
+bytes are `A0 01`, read the requested feature. Use **length** bytes for
+wired USB (`1D57:FA61`) and **length + 2** for 2.4 GHz (`1D57:FA60`).
+Byte 1 of the response must equal that connection's full transfer size.
 
 A ready status can still precede an empty, truncated or stale response.
 Discard a frame with the wrong length, ID, declared size or profile. Check
@@ -140,13 +144,13 @@ retried after 100 and 500 ms, shared across both attempts for the same
 report. A known disconnect or permission error stops the read. These retries
 never send configuration data or reopen the device.
 
-| Requested ID | Requested bytes | Returned bytes | Observed values |
-| --- | ---: | ---: | --- |
-| `0B` | 8 | 10 | Signature `10 00` |
-| `06` | 9 | 11 | `01 FE`, 1000 Hz |
-| `04` | 56 | 58 | Active 800 DPI, stages 800, 1000, 2400, 3200, 5000, 26000 |
-| `05` | 15 | 17 | Sleep 30 s, deep sleep 10 min, debounce 8 ms |
-| `08` | 59 | 61 | Factory button mapping |
+| Requested ID | Request length | USB reply | 2.4 GHz reply | Observed values |
+| --- | ---: | ---: | ---: | --- |
+| `0B` | 8 | 8 | 10 | Signature `10 00` |
+| `06` | 9 | 9 | 11 | `01 FE`, 1000 Hz |
+| `04` | 56 | 56 | 58 | Active 800 DPI, stages 800, 1000, 2400, 3200, 5000, 26000 |
+| `05` | 15 | 15 | 17 | Sleep 30 s, deep sleep 10 min, debounce 8 ms |
+| `08` | 59 | 59 | 61 | Factory button mapping |
 
 The app accepts a full snapshot only after checking each ID, returned length,
 profile 1, the `10xx` signature, polling complement, sensor indicator `01`,
@@ -156,33 +160,34 @@ using the low six bits (`0x3F` enables all six). Byte 24 selects the active
 stage, numbered from 1. Bytes 25–48 hold eight RGB triplets. The editor
 retains both extra colors when changing a six-stage table.
 
-Checksum offsets stay fixed. The app skips automatic readback over wired
-USB and does not fetch macro contents. A timeout leaves local settings
+Checksum offsets stay fixed. Neither connection returns macro sequences
+through these queries. A timeout leaves local settings
 available. Invalid data such as a bad checksum or an unknown firmware
 signature stops the read immediately. Only a valid battery report can indicate
 sleep. The app can retry after wake or via **Read mouse**.
 
-### Checking a wireless write
+### Checking a write
 
-After a successful send with automatic wireless readback enabled, the GUI
+After a successful send with automatic readback enabled, the GUI
 reads a fresh snapshot on the same connection. It compares the re-encoded
 sensor, power, polling and button reports with the bytes sent. After an
 assignment through **Assign & Upload** it compares only the button table.
 Neither check reads the sequence stored in a macro block. Macro playback and
 persistence across a power cycle still require separate checks.
 
-A mismatch displays a warning and refreshes the live view from the receiver.
+A mismatch displays a warning and refreshes the live view from the mouse.
 An explicitly selected local profile stays local. A failed read invalidates the
 live view, and a reconnect discards any outstanding check. Neither condition
-replays the write. USB and `auto_connect = false` skip the check.
+replays the write. Setting `auto_connect = false` skips the check.
 
 ## 7. Hardware verification
 
-1. With the receiver attached and the X3 awake, run `cargo run --locked -- --diagnose-readback`.
+1. Connect the X3 by USB cable or wake it on the receiver. Run `cargo run --locked -- --diagnose-readback`.
    Compare the printed values with the GUI and the polling rate measured during continuous movement.
    To exercise the background reader with the main HID handles open, close the GUI and run
-   `cargo test --locked --lib read_wireless_snapshot_with_gui_handles_open -- --ignored`.
-   This read-only test also polls the battery while the worker is running.
+   `cargo test --locked --lib read_wireless_snapshot_with_gui_handles_open -- --ignored`
+   with the cable disconnected. For USB, use `read_wired_snapshot_with_gui_handles_open`
+   instead. Both tests check which connection was selected.
    On the tested FA60 with firmware `0x1000`, six consecutive reads with the
    X3 awake returned identical settings. Five took 3.02–3.13 s. One took
    10.05 s and recovered from a transport timeout and an empty power reply.
@@ -207,4 +212,8 @@ replays the write. USB and `auto_connect = false` skip the check.
    affected assignment and sequence.
 
 On 2026-12-21, the X3 owner reported that all five playback checks passed
-on both connections. The `0xA0` readback test covered only the 2.4 GHz receiver.
+on both connections. The background reader also passed on both. An isolated
+USB firmware response identified profile 2 and was rejected. Five subsequent
+USB snapshots and a final wireless read matched all 139 re-encoded bytes of
+the original sensor, power, polling and button reports. The [mixed macro
+test](reverse-engineering.md#x3-macro-encoding) used the receiver.
