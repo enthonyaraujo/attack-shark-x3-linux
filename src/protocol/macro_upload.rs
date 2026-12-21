@@ -119,13 +119,22 @@ impl DeviceMacro {
         };
         block[25] = self.events.len() as u8;
 
+        let mut pressed = [false; 256];
         for (i, event) in self.events.iter().enumerate() {
+            let down = &mut pressed[event.hid_usage as usize];
+            if *down != event.is_release {
+                bail!("Unmatched key event at position {}", i + 1);
+            }
+            *down = !event.is_release;
             let offset = 26 + i * 2;
             let bytes = event.to_bytes(ticks);
             block[offset] = bytes[0];
             block[offset + 1] = bytes[1];
         }
 
+        if pressed.contains(&true) {
+            bail!("Release all keys before the end of the sequence");
+        }
         apply_macro_checksum(&mut block);
         Ok(block)
     }

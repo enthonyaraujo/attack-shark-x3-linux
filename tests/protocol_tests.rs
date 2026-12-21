@@ -377,3 +377,17 @@ fn legacy_macro_keeps_hold_mode_and_new_macros_play_once() {
         assert!(m.to_device_macro().build_block().is_err());
     }
 }
+
+#[test]
+fn repeating_macros_require_balanced_keys_and_fit_exactly_25_taps() {
+    let mut m = DeviceMacro::default();
+    let tap = [MacroEvent::press(6), MacroEvent::release(6)];
+    m.events = tap.repeat(25);
+    assert!(verify_macro_checksum(&m.build_block().unwrap()));
+    m.events.extend(tap);
+    assert!(m.build_block().is_err());
+    for invalid in [vec![tap[0]], vec![tap[1]], vec![tap[0], tap[0], tap[1]]] {
+        m.events = invalid;
+        assert!(m.build_block().is_err());
+    }
+}

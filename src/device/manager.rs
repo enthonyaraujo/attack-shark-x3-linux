@@ -462,88 +462,70 @@ impl DeviceManager {
         }
     }
 
-    /// Upload a macro to mouse hardware storage (default button block `0x08`).
+    /// Stage the mapping in memory. Publish it locally only after the last page succeeds.
+    pub fn assign_macro(&mut self, buttons: &mut crate::protocol::ButtonConfig, button: usize, item: &DeviceMacro) -> Result<()> {
+        use crate::protocol::{buttons::{button_hardware_macro_block, ButtonAction}, build_buttons_report};
+        let block = button_hardware_macro_block(button).context("Invalid button")?;
+        let mut next = buttons.clone();
+        let target = match button {
+            1 => &mut next.button1_left,
+            2 => &mut next.button2_right,
+            3 => &mut next.button3_middle,
+            4 => &mut next.button4_forward,
+            5 => &mut next.button5_backward,
+            _ => return Err(anyhow!("Invalid button")),
+        };
+        *target = ButtonAction::Macro { slot: block };
+        let mapping = build_buttons_report(&next)?;
+        self.send_macro(item, block, Some(&mapping))?;
+        *buttons = next;
+        Ok(())
+    }
+
     pub fn upload_macro(&mut self, dev_macro: &DeviceMacro) -> Result<()> {
         self.upload_macro_to_button(dev_macro, MACRO_BLOCK_ID)
     }
 
-    /// Upload a macro to a specific 1-based button hardware slot (`block_id`).
-    pub fn upload_macro_to_button(&mut self, dev_macro: &DeviceMacro, button_block_id: u8) -> Result<()> {
-        let (c0, c1, c2) = dev_macro.build_chunks_for_block(button_block_id)?;
-
-        let was_open = self.config_device.is_some();
-        let prev_path = self.config_path.clone();
-        self.refresh_connection();
-        let reused_cached = was_open && self.config_device.is_some() && self.config_path == prev_path;
-
-        if self.config_device.is_none() {
-            return Err(self.missing_config_error());
-        }
-
-        let chunk_delay = match self.connection_type {
-            ConnectionType::Wireless24G => Duration::from_millis(500),
-            _ => Duration::from_millis(15),
-        };
-
-        let c0_res = self
-            .config_device
-            .as_ref()
-            .unwrap()
-            .send_feature_report(&c0)
-            .context("Failed sending macro chunk 0");
-
-        if let Err(err) = c0_res {
-            self.reset_handles();
-            if reused_cached {
-                info!("Cached HID handle failed on macro chunk 0; reopening device and retrying");
-                self.refresh_connection();
-                let dev = self
-                    .config_device
-                    .as_ref()
-                    .ok_or_else(|| self.missing_config_error())?;
-                if let Err(retry_err) = dev
-                    .send_feature_report(&c0)
-                    .context("Failed sending macro chunk 0")
-                {
-                    self.reset_handles();
-                    return Err(retry_err);
-                }
-            } else {
-                return Err(err);
-            }
-        }
-        self.backend.wait(chunk_delay);
-
-        if let Err(err) = self
-            .config_device
-            .as_ref()
-            .unwrap()
-            .send_feature_report(&c1)
-            .context("Failed sending macro chunk 1")
-        {
-            self.reset_handles();
-            return Err(err);
-        }
-        self.backend.wait(chunk_delay);
-
-        if let Err(err) = self
-            .config_device
-            .as_ref()
-            .unwrap()
-            .send_feature_report(&c2)
-            .context("Failed sending macro chunk 2")
-        {
-            self.reset_handles();
-            return Err(err);
-        }
-        self.backend.wait(chunk_delay);
-
-        info!(
-            "Macro '{}' successfully uploaded to button block {} ({:?})",
-            dev_macro.name, button_block_id, dev_macro.mode
-        );
-        Ok(())
+    pub fn upload_macro_to_button(&mut self, item: &DeviceMacro, block: u8) -> Result<()> {
+        self.send_macro(item, block, None)
     }
+
+    fn send_macro(&mut self, item: &DeviceMacro, block: u8, mapping: Option<&[u8]>) -> Result<()> {
+        let (first, second, last) = item.build_chunks_for_block(block)?;
+        let was_open = self.config_device.is_some();
+        let previous = self.config_path.clone();
+        self.refresh_connection();
+        let mut retry = was_open && previous == self.config_path;
+        loop {
+            let dev = self.config_device.as_deref().ok_or_else(|| self.missing_config_error())?;
+            let mut started = false;
+            let result = super::transport::send_macro(
+                self.connection_type, mapping, [&first, &second, &last],
+                |packet| {
+                    dev.send_feature_report(packet)?;
+                    started = true;
+                    Ok(())
+                },
+                |delay| self.backend.wait(delay),
+            );
+            if let Err(error) = result {
+                self.reset_handles();
+                if started {
+                    return Err(error.context("Partial macro transfer; check the button before use"));
+                }
+                if retry {
+                    retry = false;
+                    self.refresh_connection();
+                    if self.config_path == previous {
+                        continue;
+                    }
+                }
+                return Err(error);
+            }
+            return Ok(());
+        }
+    }
+
 }
 
 #[cfg(test)]
@@ -917,6 +899,27 @@ mod tests {
             "permission error must clearly report access denied: {perm_err}"
         );
         assert_ne!(disconnected_err, perm_err);
+    }
+
+    #[test]
+    fn macro_assignment_checks_left_click_before_sending_and_stages_the_binding() {
+        let state = Rc::new(RefCell::new(SharedMockState::default()));
+        let handle = MockHandleState::new("receiver");
+        state.borrow_mut().devices.push(dev_entry(PRODUCT_ID_24G, 2, CONFIG_USAGE_PAGE, "/dev/test"));
+        state.borrow_mut().open_results.insert(CString::new("/dev/test").unwrap(), vec![Ok(handle.clone())]);
+        let mut mgr = DeviceManager::with_backend(Box::new(MockBackend(state)));
+        let mut buttons = ButtonConfig::default();
+        let item = crate::macros::MacroItem::default().to_device_macro();
+        assert!(mgr.assign_macro(&mut buttons, 1, &item).is_err());
+        assert!(mgr.assign_macro(&mut buttons, 4, &DeviceMacro::default()).is_err());
+        assert_eq!(buttons, ButtonConfig::default());
+        assert!(handle.writes.borrow().is_empty());
+        mgr.assign_macro(&mut buttons, 4, &item).unwrap();
+        assert_eq!(buttons.button4_forward.to_bytes(), [0x12, 0, 7]);
+        let writes = handle.writes.borrow();
+        assert_eq!(&writes[1][21..24], &[0x12, 0, 7]);
+        assert_eq!(writes.iter().map(|w| w[0]).collect::<Vec<_>>(), [12, 8, 9, 9, 9]);
+        assert!(writes[2..].iter().all(|w| w[2] == 7));
     }
 
     #[test]

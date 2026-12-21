@@ -38,11 +38,86 @@ pub(super) fn send_burst(
     Ok(())
 }
 
+/// The X3 software binds the button before sending the three pages.
+/// Wireless page 2 has a 12-byte logical length in a 64-byte transfer.
+pub(super) fn send_macro(
+    connection: ConnectionType,
+    mapping: Option<&[u8]>,
+    pages: [&[u8]; 3],
+    mut send: impl FnMut(&[u8]) -> Result<()>,
+    mut wait: impl FnMut(Duration),
+) -> Result<()> {
+    let wireless = connection == ConnectionType::Wireless24G;
+    if let Some(mapping) = mapping {
+        let delay = Duration::from_millis(if wireless { 500 } else { 15 });
+        send(&crate::protocol::build_commit_report()).context("Starting button assignment")?;
+        wait(delay);
+        send(mapping).context("Sending button mapping")?;
+        wait(delay);
+    }
+    for (i, page) in pages.iter().enumerate() {
+        let mut packet = [0u8; 64];
+        packet[..page.len()].copy_from_slice(page);
+        if !wireless {
+            packet[1] = 64;
+        }
+        send(&packet).with_context(|| format!("Sending macro page {i}"))?;
+        wait(Duration::from_millis(if wireless { 1000 } else { 200 }));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::protocol::{ButtonConfig, PollingRate, PowerConfig, SensorConfig};
     use std::cell::Cell;
+
+    #[test]
+    fn macro_pages_follow_mapping_with_transport_specific_padding_and_delays() {
+        let item = crate::macros::MacroItem::default().to_device_macro();
+        let (a, b, c) = item.build_chunks_for_block(7).unwrap();
+        for (connection, last_length, config_ms, page_ms) in [
+            (ConnectionType::Wireless24G, 12, 500, 1000),
+            (ConnectionType::WiredUsb, 64, 15, 200),
+        ] {
+            let mut writes = Vec::new();
+            let mut waits = Vec::new();
+            send_macro(
+                connection,
+                Some(&[8]),
+                [&a, &b, &c],
+                |p| {
+                    writes.push(p.to_vec());
+                    Ok(())
+                },
+                |ms| waits.push(ms),
+            )
+            .unwrap();
+            assert_eq!(
+                waits,
+                [config_ms, config_ms, page_ms, page_ms, page_ms].map(Duration::from_millis)
+            );
+            assert_eq!(writes[4].len(), 64);
+            assert_eq!(&writes[4][..4], &[9, last_length, 7, 2]);
+            assert_eq!(&writes[4][4..12], &c[4..]);
+            assert_eq!(&writes[4][12..], &[0; 52]);
+        }
+        let mut calls = 0;
+        assert!(send_macro(
+            ConnectionType::Wireless24G,
+            Some(&[8]),
+            [&a, &b, &c],
+            |_| {
+                calls += 1;
+                anyhow::ensure!(calls != 3, "interrupted");
+                Ok(())
+            },
+            |_| {}
+        )
+        .is_err());
+        assert_eq!(calls, 3);
+    }
 
     fn burst(rate: PollingRate) -> ApplyBurst {
         ApplyBurst::build(
