@@ -196,6 +196,12 @@ impl MacroDialog {
                                         event.delay_ms = None;
                                         changed = true;
                                     }
+                                    let sent = event.device_delay_ms(current.delay_ms);
+                                    if sent != event.delay_ms.unwrap_or(current.delay_ms) {
+                                        ui.small(format!("X3: {sent} ms")).on_hover_text(
+                                            "The Windows encoder rounds this delay up by 10 ms on upload. Files keep the entered delay.",
+                                        );
+                                    }
                                 });
                             });
                         }
@@ -561,6 +567,8 @@ mod tests {
         let mut open = true;
         let mut pending = None;
         let mut items = vec![MacroItem::default()];
+        items[0].delay_ms = 40;
+        items[0].events[1].delay_ms = Some(1260);
         let mut profile = crate::profiles::Profile::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(960., 680.));
         for (mode, local) in [
@@ -612,6 +620,8 @@ mod tests {
             assert!(labels.iter().any(|s| s == "Assign & Upload"));
             assert_eq!(labels.iter().any(|s| s == "Save to profile"), local);
             assert!(labels.iter().any(|s| s == "Event delay"));
+            assert!(labels.iter().any(|s| s == "X3: 50 ms"));
+            assert!(labels.iter().any(|s| s == "X3: 1270 ms"));
             assert!(pending.is_none());
         }
     }

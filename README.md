@@ -80,6 +80,11 @@ when recording delays. Edit any delay in the list or choose **Use default for
 all**. Select a row to move an event, insert another pair, replace a key or
 delete its pair. The editor rejects changes that would leave a key held down.
 
+Uploads follow the Windows X3 encoder. When an interval changes, the row
+shows the value sent to the mouse. For example, a 40 ms delay is sent as
+50 ms and 70 ms stays at 70 ms. Files retain the entered values. Actual
+playback times depend on the mouse and connection.
+
 ## Importing and exporting
 
 Use **Import profile** or **Export profile** under **Profile**. Use **Import

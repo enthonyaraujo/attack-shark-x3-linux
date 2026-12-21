@@ -163,10 +163,36 @@ mod tests {
         let decoded: MacroItem = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.events, item.events);
         let block = decoded.to_device_macro().build_block().unwrap();
-        assert_eq!(&block[26..34], &[1, 6, 129, 6, 127, 241, 130, 241]);
+        assert_eq!(&block[26..34], &[1, 6, 129, 6, 127, 241, 131, 241]);
         for delay in [0, 11, 1280, u32::MAX] {
             item.events[0].delay_ms = Some(delay);
             assert!(item.to_device_macro().build_block().is_err());
         }
+    }
+
+    #[test]
+    fn fixed_mouse_sequence_matches_x3_encoder_and_preserves_requested_delays() {
+        let mut item = MacroItem {
+            delay_ms: 40,
+            events: vec![
+                MacroEvent::press(0xe1),
+                MacroEvent::release(0xe1),
+                MacroEvent::press(0xf5),
+                MacroEvent::release(0xf5),
+            ],
+            ..Default::default()
+        };
+        for (event, ms) in item.events[1..].iter_mut().zip([70, 100, 50]) {
+            event.delay_ms = Some(ms);
+        }
+        let sequence = item.to_device_macro();
+        let (page, _, _) = sequence.build_chunks_for_block(7).unwrap();
+        assert_eq!(&page[..9], &[9, 64, 7, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            &page[29..38],
+            &[4, 5, 0xe1, 0x87, 0xe1, 11, 0xf5, 0x85, 0xf5]
+        );
+        assert_eq!(sequence.events[2].delay_ms, Some(100));
+        assert_eq!(sequence.delay_ms, 40);
     }
 }

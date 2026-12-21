@@ -49,12 +49,18 @@ static observations from this installer build. The [hardware checks](usb-protoco
 also confirmed playback over both wired USB and the 2.4 GHz receiver on the tested X3.
 
 The insertion handler at `0x40C980` assigns `F1`, `F2`, `F3`, `F5` and `F4`
-to left, right, middle, forward and back respectively. There is a timing
-difference worth testing. At `0x4144C9`, Windows ORs the tick count with
-`01` or `81`, which sets bit 0 even for an even tick count. It also has a
-separate path for long delays. Linux preserves the requested 10 ms ticks
-and sets bit 7 on release. The earlier playback checks covered repetition
-modes and counts. They did not measure timing or mouse-button events.
+to left, right, middle, forward and back respectively. At `0x4144C9`,
+Windows ORs the tick count with `01` or `81`. Linux now matches this
+encoding within the supported 10–1270 ms range. The separate Windows
+path for longer delays remains outside the supported range.
+
+On the FA60, a fixed single run of Shift followed by Forward on button 4
+produced extra sequences with bytes `04 87 0A 85` for the delays. A control
+using only Shift keys also produced extra sequences. Using `05 87 0B 85`
+instead, one reported click produced one complete sequence and three clicks
+produced three. The observed intervals were about 48, 67 and 105–106 ms.
+The fourth interval follows the final release and cannot be measured from
+these events. The receiver exposes no independent physical trigger count.
 
 ### X3 button menu
 

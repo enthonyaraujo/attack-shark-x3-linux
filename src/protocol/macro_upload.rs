@@ -57,7 +57,18 @@ impl MacroEvent {
         }
     }
 
-    fn to_bytes(self, ticks: u8) -> [u8; 2] {
+    // X3.exe 0x4144C9 sets bit zero for both press and release. Only the
+    // device encoding changes. Files keep the user-entered interval.
+    fn ticks(self, default_ms: u32) -> u8 {
+        (self.delay_ms.unwrap_or(default_ms) / 10) as u8 | 1
+    }
+
+    pub(crate) fn device_delay_ms(self, default_ms: u32) -> u32 {
+        u32::from(self.ticks(default_ms)) * 10
+    }
+
+    fn to_bytes(self, default_ms: u32) -> [u8; 2] {
+        let ticks = self.ticks(default_ms);
         let flag = if self.is_release { 0x80 | ticks } else { ticks };
         [flag, self.hid_usage]
     }
@@ -177,9 +188,8 @@ impl DeviceMacro {
         };
         block[25] = self.events.len() as u8;
         for (i, event) in self.events.iter().enumerate() {
-            let ticks = (event.delay_ms.unwrap_or(self.delay_ms) / 10) as u8;
             let offset = 26 + i * 2;
-            block[offset..offset + 2].copy_from_slice(&event.to_bytes(ticks));
+            block[offset..offset + 2].copy_from_slice(&event.to_bytes(self.delay_ms));
         }
         apply_macro_checksum(&mut block);
         Ok(block)

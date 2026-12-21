@@ -97,14 +97,15 @@ rollback. Reapply the intended sequences explicitly after checking the device.
 | 0 | Playback mode. 0 runs a fixed count, 1 repeats until a key press, 2 repeats while held. |
 | 4 | Fixed count from 1 to 255. The other modes send 1. |
 | 25 | Number of events, up to 50. |
-| 26–125 | Pairs of delay and HID usage. Bits 0–6 hold 1–127 ticks of 10 ms each. Bit 7 marks release. |
+| 26–125 | Pairs of delay and HID usage. Bits 0–6 hold an odd number of 10 ms ticks from 1 to 127. Bit 7 marks release. |
 | 126–127 | Big-endian sum of bytes 0–125. |
 
 Each event uses its own delay if set, otherwise it inherits the macro's
 default. Modifiers use `E0`–`E7`. Mouse actions use `F1` (left), `F2` (right),
-`F3` (middle), `F4` (back) and `F5` (forward). The new mouse events and
-per-event delays have encoding tests. Their physical timing and effects
-still need checking on the X3.
+`F3` (middle), `F4` (back) and `F5` (forward). To match X3.exe, the
+encoder sets bit zero of each delay on upload. A requested 40, 70, 100,
+50 ms sequence therefore sends 50, 70, 110, 50 ms. This also applies to
+saved profiles. File exchange retains the original requested intervals.
 
 Each page starts with `09 <length> <id> <page>`. Pages 0, 1 and 2 carry
 60, 60 and 8 payload bytes respectively. All transfers use 64 bytes with
