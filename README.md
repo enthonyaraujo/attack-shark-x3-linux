@@ -99,9 +99,11 @@ filename. Review imported assignments and sequences before applying them.
 | `.pro` | Experimental Windows X3 profile with six DPI stages, even debounce values, supported actions and up to 46 events per assigned macro. |
 | `.macro` | Experimental Windows X3 sequence with up to 46 events. Standalone files use fixed count. Use a profile or TOML to keep continuous playback modes. |
 
-The Windows formats come from [static analysis of one X3 build](docs/reverse-engineering.md#x3-file-exchange).
-Tests use local fixtures. Exchange with the running Windows application still
-needs verification. Keep originals and backups. Internal Windows `.data`
+With the X3 connected by USB, the [tested Windows build](docs/reverse-engineering.md#x3-file-exchange)
+imported and re-exported a Linux profile with factory buttons and a separate
+macro file. Both files came back byte-for-byte identical. Profiles with
+embedded macros still need testing in the Windows app.
+Keep originals and backups. Internal Windows `.data`
 files are unsupported. Only supported settings are transferred. Delays that
 cannot be represented exactly are rejected. A profile with an unknown button
 code or missing macro sequence must be completed before export.

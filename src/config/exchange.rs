@@ -202,6 +202,38 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn exported_profile_matches_fields_reexported_by_x3_on_windows() {
+        // Values from the Windows 11 round trip in docs/reverse-engineering.md.
+        // Check both DPI tables independently of the Linux decoder.
+        let mut p = Profile {
+            name: "Fedora X3 06".into(),
+            ..Default::default()
+        };
+        p.sensor.dpi_stages[1] = 1000;
+        p.sensor.lod = crate::protocol::LiftOffDistance::OneMm;
+        p.power.sleep_minutes = 0.5;
+        p.power.deep_sleep_minutes = 10;
+        p.power.key_debounce_ms = 8;
+        let data = windows::encode_profile(&p).unwrap();
+        assert_eq!(data.len(), 32_992);
+        let field = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        for (i, value) in [16, 20, 48, 64, 100, 520, 0, 0].into_iter().enumerate() {
+            assert_eq!(field(0x8c4 + i * 4), value);
+            assert_eq!(field(0x8e4 + i * 4), value);
+            assert_eq!(field(0x904 + i * 4), u32::from(i < 6));
+        }
+        assert_eq!(field(0x8b4), 0);
+        assert_eq!(field(0x92c), 10);
+        assert_eq!(field(0x930), 1);
+        assert_eq!(field(0x934), 0);
+        assert_eq!(field(0x938), 3);
+        assert_eq!(field(0x958), 4);
+        for (slot, action) in [(0, 1), (1, 2), (2, 3), (6, 4), (7, 5)] {
+            assert_eq!(data[0x9a1 + slot * 0x4f8], action);
+        }
+    }
+
+    #[test]
     fn profiles_round_trip_into_new_local_ids_preserving_shared_block_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         for ext in ["pro", "toml"] {

@@ -98,8 +98,19 @@ An event occupies four bytes. The first two encode usage and action
 (1 for press, 2 for release). The last two store the delay in milliseconds.
 Linux transfers only modeled fields and initializes the remaining bytes
 on export. Keep original files. Tests check local fixtures, round trips
-and malformed records. Verification in both directions with a running
-Windows X3 application and a directly attached mouse is still pending.
+and malformed records.
+
+On 2026-12-21, the original X3.exe on Windows 11 imported a Linux profile
+named `Fedora X3 06` with the wired FA61 attached. The panel showed 800 DPI
+active, 1000 DPI in stage two and Backward on button 5. The name persisted
+after closing the program. Its export matched the Linux file in all 32,992
+bytes. The Linux app also imported and re-exported the Windows default
+profile unchanged. Neither profile contained a bound macro.
+
+A separate 240-byte macro also survived the Linux → Windows → Linux exchange
+unchanged. Its last delay was 50 ms in both files, although the Windows
+editor showed 10 ms. File equality does not verify playback timing or the
+handling of embedded macros by X3.exe.
 
 ## 3. Discovered Hardware Targets
 
