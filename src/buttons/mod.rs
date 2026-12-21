@@ -23,6 +23,7 @@ pub fn available_actions() -> &'static [ButtonAction] {
         ButtonAction::NextTrack,
         ButtonAction::Mute,
         ButtonAction::VolumeUp,
+        ButtonAction::VolumeDown,
         ButtonAction::MyComputer,
         ButtonAction::BrowserHome,
         ButtonAction::ButtonOff,

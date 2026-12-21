@@ -143,6 +143,27 @@ fn test_buttons_report_building_and_checksum() {
 }
 
 #[test]
+fn test_volume_actions_in_button_selector_and_report() {
+    use attack_shark_x3::buttons::available_actions;
+
+    // X3.exe maps menu IDs 0x45/0x46 to these Report 0x08 actions at 0x41C728/0x41C73C.
+    for (label, code) in [("Volume +", 0x1B), ("Volume -", 0x1C)] {
+        let action = available_actions()
+            .iter()
+            .find(|action| action.label() == label)
+            .unwrap_or_else(|| panic!("Missing button action: {label}"));
+        let config = ButtonConfig {
+            button5_backward: *action,
+            ..ButtonConfig::default()
+        };
+        let report = build_buttons_report(&config).unwrap();
+        assert_eq!(&report[24..27], &[code, 0, 0]);
+        assert!(verify_checksum(&report, CHECK_OFFSET_BUTTONS));
+        assert_eq!(ButtonAction::from_bytes([code, 0, 0]), *action);
+    }
+}
+
+#[test]
 fn test_macro_upload_block_and_chunks() {
     let mut m = DeviceMacro::default();
     m.slot = 2;
