@@ -13,6 +13,8 @@ pub enum ProfileChange {
     SaveLocal,
     Renamed,
     ResetMouse,
+    Import,
+    Export,
 }
 
 pub struct ProfilesPanel {
@@ -83,7 +85,7 @@ impl ProfilesPanel {
                                             change = ProfileChange::SaveLocal;
                                         }
 
-                                        let painter = ui.painter_at(rect);
+                                        let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
                                         if is_active {
                                             // Red border and subtle dark red gradient fill matching button_2.png
                                             painter.rect_filled(
@@ -111,11 +113,11 @@ impl ProfilesPanel {
 
                     ui.add_space(6.0);
 
-                    // 6 Action Buttons (+, delete, edit, export, import, reset)
+                    // Profile tools
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
                         let total_w = ui.available_width();
-                        let btn_w = ((total_w - (5.0 * 4.0)) / 6.0).floor();
+                        let btn_w = ((total_w - 12.0) / 4.0).floor();
 
                         let make_btn = |ui: &mut egui::Ui, icon: &str, tooltip: &str| -> egui::Response {
                             ui.add_sized(
@@ -157,17 +159,7 @@ impl ProfilesPanel {
                             }
                         });
 
-                        // 4. Export
-                        if make_btn(ui, "📤", "Export profile").clicked() {
-                            // Quick export feedback
-                        }
-
-                        // 5. Import
-                        if make_btn(ui, "📥", "Import profile").clicked() {
-                            // Quick import feedback
-                        }
-
-                        // 6. Reset
+                        // 4. Reset
                         if make_btn(ui, "↺", "Reset active profile to defaults").clicked() {
                             self.editing_name = None;
                             if live {
@@ -176,6 +168,16 @@ impl ProfilesPanel {
                                 profiles.reset_active();
                                 change = ProfileChange::SaveLocal;
                             }
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        let size = Vec2::new(((ui.available_width() - ui.spacing().item_spacing.x) / 2.).floor(), 23.);
+                        if ui.add_sized(size, egui::Button::new("Import profile")).clicked() {
+                            change = ProfileChange::Import;
+                        }
+                        if ui.add_sized(size, egui::Button::new("Export profile")).clicked() {
+                            change = ProfileChange::Export;
                         }
                     });
 

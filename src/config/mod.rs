@@ -11,6 +11,7 @@ use tempfile::NamedTempFile;
 use crate::macros::MacroItem;
 use crate::profiles::ProfileManager;
 use crate::protocol::ApplyBurst;
+pub(crate) mod exchange;
 
 #[derive(Debug, Clone, Default)]
 enum Source {

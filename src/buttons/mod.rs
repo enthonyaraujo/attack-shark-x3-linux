@@ -41,23 +41,24 @@ pub fn available_actions() -> &'static [ButtonAction] {
 
 /// X3.exe uses ordinary shortcuts for these menu entries. A custom binding
 /// with the same bytes is indistinguishable on readback.
-pub const SHORTCUT_PRESETS: &[(&str, ButtonAction)] = &[
-    ("Browser Favorites", shortcut(3, 0x12)),
-    ("Cut", shortcut(1, 0x1B)),
-    ("Copy", shortcut(1, 0x06)),
-    ("Paste", shortcut(1, 0x19)),
-    ("Open", shortcut(1, 0x12)),
-    ("Save", shortcut(1, 0x16)),
-    ("Find", shortcut(1, 0x09)),
-    ("Redo", shortcut(1, 0x1C)),
-    ("Select All", shortcut(1, 0x04)),
-    ("Print", shortcut(1, 0x13)),
-    ("Close Window", shortcut(4, 0x3D)),
-    ("Swap Windows", shortcut(4, 0x2B)),
-    ("Show Desktop", shortcut(8, 0x07)),
-    ("Run Command", shortcut(8, 0x15)),
-    ("Lock PC", shortcut(8, 0x0F)),
-    ("Screen Capture", shortcut(10, 0x16)),
+/// The first field is the menu ID used by Windows .pro files.
+pub const SHORTCUT_PRESETS: &[(u8, &str, ButtonAction)] = &[
+    (0x51, "Browser Favorites", shortcut(3, 0x12)),
+    (0x20, "Cut", shortcut(1, 0x1B)),
+    (0x21, "Copy", shortcut(1, 0x06)),
+    (0x22, "Paste", shortcut(1, 0x19)),
+    (0x23, "Open", shortcut(1, 0x12)),
+    (0x24, "Save", shortcut(1, 0x16)),
+    (0x25, "Find", shortcut(1, 0x09)),
+    (0x26, "Redo", shortcut(1, 0x1C)),
+    (0x28, "Select All", shortcut(1, 0x04)),
+    (0x29, "Print", shortcut(1, 0x13)),
+    (0x2A, "Close Window", shortcut(4, 0x3D)),
+    (0x2B, "Swap Windows", shortcut(4, 0x2B)),
+    (0x2C, "Show Desktop", shortcut(8, 0x07)),
+    (0x2D, "Run Command", shortcut(8, 0x15)),
+    (0x2E, "Lock PC", shortcut(8, 0x0F)),
+    (0x32, "Screen Capture", shortcut(10, 0x16)),
 ];
 
 const fn shortcut(modifiers: u8, key: u8) -> ButtonAction {
@@ -65,8 +66,8 @@ const fn shortcut(modifiers: u8, key: u8) -> ButtonAction {
 }
 
 pub fn menu_label(action: ButtonAction) -> String {
-    match SHORTCUT_PRESETS.iter().find(|(_, a)| *a == action) {
-        Some((label, _)) => format!("{label} ({})", action.label()),
+    match SHORTCUT_PRESETS.iter().find(|(_, _, a)| *a == action) {
+        Some((_, label, _)) => format!("{label} ({})", action.label()),
         None => action.label(),
     }
 }
@@ -82,7 +83,7 @@ mod tests {
         let commands: Vec<_> = available_actions()
             .iter()
             .copied()
-            .chain(SHORTCUT_PRESETS.iter().map(|(_, action)| *action))
+            .chain(SHORTCUT_PRESETS.iter().map(|(_, _, action)| *action))
             .collect();
         // The other two entries open the shortcut editor and the macro picker.
         assert_eq!(commands.len() + 2, 49);

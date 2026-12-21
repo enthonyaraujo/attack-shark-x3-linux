@@ -2,6 +2,7 @@
 
 pub mod buttons_panel;
 pub mod dpi_panel;
+pub(crate) mod file_dialog;
 pub mod macro_dialog;
 pub mod mouse_view;
 pub mod perf_panel;

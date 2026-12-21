@@ -8,9 +8,9 @@ mod confirmation;
 
 use confirmation::WriteRequest;
 
-use crate::config::AppConfig;
+use crate::config::{exchange::Transfer, AppConfig};
 use crate::device::{sync::ReceiverSync, ConnectionType, DeviceManager, MouseSettings};
-use crate::gui::{profiles_panel::ProfileChange, *};
+use crate::gui::{file_dialog::FileDialog, profiles_panel::ProfileChange, *};
 use crate::permissions::PermissionSetup;
 use crate::profiles::Profile;
 use crate::protocol::{build_buttons_report, ApplyBurst, DeviceMacro, LEN_REPORT_BUTTONS};
@@ -74,6 +74,7 @@ pub struct AttackSharkApp {
     dpi_panel: DpiPanel,
     perf_panel: PerfPanel,
     macro_dialog: MacroDialog,
+    file_dialog: Option<FileDialog>,
 
     logo_texture: Option<egui::TextureHandle>,
     last_poll_time: Instant,
@@ -121,6 +122,7 @@ impl AttackSharkApp {
             dpi_panel: DpiPanel::default(),
             perf_panel: PerfPanel::default(),
             macro_dialog: MacroDialog::default(),
+            file_dialog: None,
             logo_texture: None,
             last_poll_time: Instant::now(),
             status_message: Some(("Ready".into(), Instant::now())),
@@ -181,6 +183,7 @@ impl AttackSharkApp {
     fn reset_editors(&mut self) {
         self.confirmation = None;
         self.buttons_panel = ButtonsPanel::default();
+        self.file_dialog = None;
         self.macro_dialog.cancel_recording();
         self.dpi_panel.text_buffers.clear();
         self.profiles_panel.editing_name = None;
@@ -267,7 +270,7 @@ impl AttackSharkApp {
                 .dpi_panel
                 .has_draft(&self.config.profiles.active_profile().sensor);
             egui::TopBottomPanel::bottom("local_settings").show(ctx, |ui| {
-                if self.confirmation.is_some() || self.buttons_panel.open_macro_dialog {
+                if self.confirmation.is_some() || self.editor_open() {
                     ui.disable();
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -298,7 +301,7 @@ impl AttackSharkApp {
                 });
             });
         }
-        if self.confirmation.is_none() && !self.buttons_panel.open_macro_dialog {
+        if self.confirmation.is_none() && !self.editor_open() {
             self.receiver_sync
                 .start(ctx, retry || self.verification.is_some());
             if apply_profile && !self.receiver_sync.busy() {
@@ -553,6 +556,40 @@ impl eframe::App for AttackSharkApp {
 }
 
 impl AttackSharkApp {
+    fn editor_open(&self) -> bool {
+        self.buttons_panel.editor_open() || self.file_dialog.is_some()
+    }
+
+    fn show_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.file_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        if let Some(path) = dialog.show(ctx, &mut open) {
+            match dialog.transfer.execute(&mut self.config, &path) {
+                Ok(()) => {
+                    if dialog.transfer.importing() {
+                        if dialog.transfer == Transfer::ImportProfile {
+                            self.receiver_sync.use_local();
+                            self.reset_editors();
+                        } else {
+                            self.macro_dialog.select(self.config.macros.len() - 1);
+                        }
+                        self.save_pending = true;
+                        self.set_status("Imported a new local copy. No changes sent to the mouse.");
+                    } else {
+                        self.set_status("Export complete.");
+                    }
+                    return;
+                }
+                Err(error) => dialog.error = Some(format!("{error:#}")),
+            }
+        }
+        if open {
+            self.file_dialog = Some(dialog);
+        }
+    }
+
     fn show_settings(&mut self, ctx: &egui::Context) {
         if let Some(reason) = self.config.load_error() {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -652,7 +689,7 @@ impl AttackSharkApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(COLOR_BG_DARK))
             .show(ctx, |ui| {
-                if blocked || confirming || self.buttons_panel.open_macro_dialog {
+                if blocked || confirming || self.editor_open() {
                     ui.disable();
                 }
                 let total_w = ui.available_width();
@@ -743,6 +780,10 @@ impl AttackSharkApp {
             }
             return;
         }
+        if self.file_dialog.is_some() {
+            self.show_file_dialog(ctx);
+            return;
+        }
         // Button Keybind / Macro Assignment Modals
         {
             let macros = &self.config.macros;
@@ -769,11 +810,25 @@ impl AttackSharkApp {
             );
         }
 
-        if let Some((macro_idx, button)) = self.buttons_panel.pending_macro_upload.take() {
+        if let Some(transfer) = self.macro_dialog.transfer.take() {
+            self.file_dialog = Some(FileDialog::new(transfer));
+        } else if let Some((macro_idx, button)) = self.buttons_panel.pending_macro_upload.take() {
             self.request_macro(macro_idx, button);
         } else {
             match profile_change {
                 ProfileChange::SaveLocal | ProfileChange::Renamed => self.save_pending = true,
+                ProfileChange::Import | ProfileChange::Export => {
+                    if self.dpi_panel.has_draft(&self.config.profiles.active_profile().sensor) {
+                        self.set_status("Save or apply your DPI edits before transferring a profile.");
+                    } else {
+                        let action = if profile_change == ProfileChange::Import {
+                            Transfer::ImportProfile
+                        } else {
+                            Transfer::ExportProfile
+                        };
+                        self.file_dialog = Some(FileDialog::new(action));
+                    }
+                }
                 ProfileChange::ResetMouse => self.confirmation = Some(WriteRequest::ResetMouse),
                 ProfileChange::None if trigger_apply => self.apply_current_configuration(),
                 ProfileChange::None => {}

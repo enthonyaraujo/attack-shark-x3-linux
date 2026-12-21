@@ -47,6 +47,10 @@ impl Default for ButtonsPanel {
 }
 
 impl ButtonsPanel {
+    pub(crate) fn editor_open(&self) -> bool {
+        self.open_macro_dialog || self.keybind_editor.is_some() || self.macro_picker.is_some()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -518,7 +522,7 @@ fn render_button_row(
                 }
                 ui.separator();
                 ui.strong("Shortcuts");
-                for &(_, preset) in SHORTCUT_PRESETS {
+                for &(_, _, preset) in SHORTCUT_PRESETS {
                     *pending_apply |= ui.selectable_value(action, preset, menu_label(preset)).changed();
                 }
             });

@@ -2,6 +2,7 @@
 
 mod recording;
 
+use crate::config::exchange::Transfer;
 use crate::gui::theme::*;
 use crate::macros::{DeviceMacro, MacroEvent, MacroItem, PlaybackMode};
 use crate::protocol::macro_upload::{event_name, MACRO_KEYS};
@@ -16,6 +17,7 @@ pub struct MacroDialog {
     recording: Option<Recording>,
     timing: Timing,
     notice: Option<String>,
+    pub(crate) transfer: Option<Transfer>,
 }
 
 impl Default for MacroDialog {
@@ -28,6 +30,7 @@ impl Default for MacroDialog {
             recording: None,
             timing: Timing::default(),
             notice: None,
+            transfer: None,
         }
     }
 }
@@ -354,6 +357,16 @@ impl MacroDialog {
                                 self.select(self.selected_macro_idx.min(macros.len() - 1));
                             }
                         });
+                        ui.separator();
+                        if ui.button("Import macro").clicked() {
+                            self.transfer = Some(Transfer::ImportMacro);
+                        }
+                        if ui
+                            .add_enabled(!macros.is_empty(), egui::Button::new("Export macro"))
+                            .clicked()
+                        {
+                            self.transfer = Some(Transfer::ExportMacro(self.selected_macro_idx));
+                        }
                     });
 
                     ui.separator();
@@ -407,6 +420,19 @@ impl MacroDialog {
                                             .suffix(" ms"),
                                     )
                                     .changed();
+                                if ui
+                                    .add_enabled(
+                                        current.events.iter().any(|e| e.delay_ms.is_some()),
+                                        egui::Button::new("Use default for all"),
+                                    )
+                                    .on_hover_text("Remove individual delays from this sequence")
+                                    .clicked()
+                                {
+                                    for event in &mut current.events {
+                                        event.delay_ms = None;
+                                    }
+                                    changed = true;
+                                }
                             });
 
                             ui.add_space(6.0);

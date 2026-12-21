@@ -60,26 +60,24 @@ fn show_mouse(app: &mut AttackSharkApp) {
     use crate::protocol::{buttons::ButtonAction, LiftOffDistance, PowerConfig};
     app.receiver_sync.observe(app.device.wireless_path(), false);
     app.receiver_sync.use_local();
-    app.config
-        .profiles
-        .show_mouse(crate::device::MouseSettings {
-            firmware: 0x1000,
-            sensor: crate::protocol::SensorConfig {
-                lod: LiftOffDistance::OneMm,
-                dpi_stages: vec![800, 1000, 2400, 3200, 5000, 26000],
-                ..Default::default()
-            },
-            power: PowerConfig {
-                sleep_minutes: 0.5,
-                deep_sleep_minutes: 10,
-                key_debounce_ms: 8,
-            },
-            polling_rate: PollingRate::Hz1000,
-            buttons: crate::protocol::ButtonConfig {
-                button5_backward: ButtonAction::Macro { slot: 8 },
-                ..Default::default()
-            },
-        });
+    app.finish_read(Ok(crate::device::MouseSettings {
+        firmware: 0x1000,
+        sensor: crate::protocol::SensorConfig {
+            lod: LiftOffDistance::OneMm,
+            dpi_stages: vec![800, 1000, 2400, 3200, 5000, 26000],
+            ..Default::default()
+        },
+        power: PowerConfig {
+            sleep_minutes: 0.5,
+            deep_sleep_minutes: 10,
+            key_debounce_ms: 8,
+        },
+        polling_rate: PollingRate::Hz1000,
+        buttons: crate::protocol::ButtonConfig {
+            button5_backward: ButtonAction::Macro { slot: 8 },
+            ..Default::default()
+        },
+    }));
 }
 
 // Run actual egui widgets with no native window, real HID or config file.
@@ -800,6 +798,78 @@ fn recording_is_local_until_stopped_and_focus_loss_discards_the_buffer() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].delay_ms, Some(10));
     assert_eq!(events[1], MacroEvent::release(4));
+    click(&mut app, &ctx, "Use default for all");
+    assert!(app.config.macros[0]
+        .events
+        .iter()
+        .all(|e| e.delay_ms.is_none()));
     app.config.validate().unwrap();
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn profile_transfer_from_live_mode_creates_a_copy_without_writing_or_replacing() {
+    let (mut app, handle) = app_with_mouse(PRODUCT_ID_24G);
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profile.pro");
+    app.receiver_sync.observe(app.device.wireless_path(), false);
+    app.receiver_sync.use_local();
+    click(&mut app, &ctx, "Export profile");
+    app.file_dialog.as_mut().unwrap().filename = path.display().to_string();
+    click(&mut app, &ctx, "Save file");
+    assert!(app.file_dialog.is_none());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 32992);
+    show_mouse(&mut app);
+    assert!(app.config.profiles.mouse.is_some());
+    click(&mut app, &ctx, "Import profile");
+    app.file_dialog.as_mut().unwrap().filename = path.display().to_string();
+    click(&mut app, &ctx, "Import copy");
+    assert!(app.file_dialog.is_none());
+    assert!(app.config.profiles.mouse.is_none());
+    assert!(app.save_pending);
+    assert_eq!(app.config.profiles.active_index, 2);
+    assert_eq!(app.config.profiles.profiles.len(), 3);
+    assert!(handle.writes.borrow().is_empty());
+    assert!(app.confirmation.is_none());
+}
+
+#[test]
+fn transfers_never_discard_pending_dpi_changes() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    edit_second_dpi(&mut app, &ctx);
+    let draft = app.dpi_panel.text_buffers.clone();
+    for label in ["Import profile", "Export profile"] {
+        click(&mut app, &ctx, label);
+        assert!(app.file_dialog.is_none());
+        assert_eq!(app.dpi_panel.text_buffers, draft);
+    }
+    assert!(handle.writes.borrow().is_empty());
+}
+
+#[test]
+fn macro_file_dialog_preserves_the_library_on_cancel_or_invalid_input() {
+    let (mut app, handle) = app_with_mouse(crate::protocol::PRODUCT_ID_WIRED);
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("macro.toml");
+    click(&mut app, &ctx, "Macro Manager");
+    click(&mut app, &ctx, "Export macro");
+    app.file_dialog.as_mut().unwrap().filename = path.display().to_string();
+    click(&mut app, &ctx, "Save file");
+    assert!(path.exists());
+    click(&mut app, &ctx, "Import macro");
+    app.file_dialog.as_mut().unwrap().filename = path.with_extension("pro").display().to_string();
+    click(&mut app, &ctx, "Import copy");
+    assert!(app.file_dialog.as_ref().unwrap().error.is_some());
+    click(&mut app, &ctx, "Cancel");
+    assert_eq!(app.config.macros.len(), 1);
+    click(&mut app, &ctx, "Import macro");
+    app.file_dialog.as_mut().unwrap().filename = path.display().to_string();
+    click(&mut app, &ctx, "Import copy");
+    assert_eq!(app.config.macros.len(), 2);
+    assert_eq!(app.macro_dialog.selected_macro_idx, 1);
+    assert!(app.save_pending);
     assert!(handle.writes.borrow().is_empty());
 }
