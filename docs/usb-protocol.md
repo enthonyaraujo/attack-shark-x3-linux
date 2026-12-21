@@ -128,8 +128,12 @@ available. The app can retry after wake or via **Read mouse**.
    Check that the original saved profile is unchanged. Test a disconnect during a read.
 3. For a separate write test, record the original side-button action and use a button
    without a valuable stored macro. Upload one C tap at 50 ms in **Fixed count** mode.
-   In an empty text editor, check that one press produces one character, then three
-   when set to three runs. Check that **While held** stops on release and **Until a
-   key is pressed** stops on a key press. Restore the original action afterwards.
-4. Repeat the playback checks on USB and 2.4 GHz. The readback observations above
-   and automated packet tests do not establish physical playback behavior.
+   In an empty text editor, check that one press produces exactly 1, 3 and 7
+   characters for the corresponding **Runs** setting. Check that **While held**
+   stops on release and **Until a key is pressed** stops on a key press.
+   Use **Assign & Upload** after each change.
+4. Repeat the playback checks on USB and 2.4 GHz. Restore the original button
+   action afterwards.
+
+On 2026-12-21, the X3 owner reported that all five playback checks passed
+on both connections. The `0xA0` readback test covered only the 2.4 GHz receiver.

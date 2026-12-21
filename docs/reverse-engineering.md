@@ -45,8 +45,8 @@ milliseconds to 10 ms ticks and marks releases with bit 7.
 The assignment path at `0x413F0E` precedes macro upload at `0x413F4C`.
 The wired and wireless page writers at `0x413625–0x4136BD` and
 `0x41377C–0x413865` use different pacing and final lengths. These are
-static observations from this installer build. Physical playback still
-needs the [hardware checks](usb-protocol.md#7-hardware-verification).
+static observations from this installer build. The [hardware checks](usb-protocol.md#7-hardware-verification)
+also confirmed playback over both wired USB and the 2.4 GHz receiver on the tested X3.
 
 ## 3. Discovered Hardware Targets
 
