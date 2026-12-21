@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?app_version:%global app_version 1.0.4}
+%{!?app_version:%global app_version 1.0.5}
 %{!?_udevrulesdir:%global _udevrulesdir %{_prefix}/lib/udev/rules.d}
 
 Name:           attack-shark-x3
@@ -60,6 +60,10 @@ udevadm trigger --subsystem-match=hidraw --action=change 2>/dev/null || :
 %doc %{_datadir}/doc/attack-shark-x3/
 
 %changelog
+* Mon Dec 21 2026 Enthony <contact@example.com> - 1.0.5-1
+- Add wireless settings readback and Volume Down assignments
+- Fix macro playback and add repeat, delay and target controls
+
 * Tue Dec 01 2026 Enthony <contact@example.com> - 1.0.4-1
 - Fix battery percentage reading stuck at 77% by decoding the discrete 10% level byte and draining status frames
 - Expose full Sleep Time (0.5-30.0 min) and Deep Sleep Time (1-60 min) controls in Power Management
