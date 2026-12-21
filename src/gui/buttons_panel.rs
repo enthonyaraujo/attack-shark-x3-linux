@@ -523,7 +523,9 @@ fn render_button_row(
                 ui.separator();
                 ui.strong("Shortcuts");
                 for &(_, _, preset) in SHORTCUT_PRESETS {
-                    *pending_apply |= ui.selectable_value(action, preset, menu_label(preset)).changed();
+                    *pending_apply |= ui
+                        .selectable_value(action, preset, menu_label(preset))
+                        .changed();
                 }
             });
     });

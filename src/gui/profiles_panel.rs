@@ -90,9 +90,13 @@ impl ProfilesPanel {
                                             // Reveal a new or imported profile once, then allow free scrolling.
                                             let id = ui.id().with("selected_profile");
                                             let selected = &profiles.profiles[i].id;
-                                            if ui.data(|d| d.get_temp::<String>(id)).as_ref() != Some(selected) {
+                                            if ui.data(|d| d.get_temp::<String>(id)).as_ref()
+                                                != Some(selected)
+                                            {
                                                 ui.scroll_to_rect(rect, None);
-                                                ui.data_mut(|d| d.insert_temp(id, selected.clone()));
+                                                ui.data_mut(|d| {
+                                                    d.insert_temp(id, selected.clone())
+                                                });
                                             }
                                             // Red border and subtle dark red gradient fill matching button_2.png
                                             painter.rect_filled(
@@ -127,19 +131,20 @@ impl ProfilesPanel {
                         let btn_w = ((total_w - 12.0) / 4.0).floor();
 
                         ui.spacing_mut().button_padding.x = 4.0;
-                        let make_btn = |ui: &mut egui::Ui, label: &str, tooltip: &str| -> egui::Response {
-                            ui.add_sized(
-                                Vec2::new(btn_w, 22.0),
-                                egui::Button::new(
-                                    egui::RichText::new(label)
-                                        .size(11.0)
-                                        .color(COLOR_TEXT_PRIMARY),
+                        let make_btn =
+                            |ui: &mut egui::Ui, label: &str, tooltip: &str| -> egui::Response {
+                                ui.add_sized(
+                                    Vec2::new(btn_w, 22.0),
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .size(11.0)
+                                            .color(COLOR_TEXT_PRIMARY),
+                                    )
+                                    .fill(Color32::from_rgb(0x22, 0x22, 0x22))
+                                    .stroke(Stroke::new(1.0_f32, COLOR_HEADER_BORDER)),
                                 )
-                                .fill(Color32::from_rgb(0x22, 0x22, 0x22))
-                                .stroke(Stroke::new(1.0_f32, COLOR_HEADER_BORDER)),
-                            )
-                            .on_hover_text(tooltip)
-                        };
+                                .on_hover_text(tooltip)
+                            };
 
                         // 1. Add
                         let live = profiles.mouse.is_some();
@@ -153,9 +158,12 @@ impl ProfilesPanel {
 
                         ui.add_enabled_ui(!live, |ui| {
                             // 2. Delete
-                            if ui.add_enabled_ui(profiles.profiles.len() > 1, |ui| {
-                                make_btn(ui, "Delete", "Delete active profile")
-                            }).inner.clicked()
+                            if ui
+                                .add_enabled_ui(profiles.profiles.len() > 1, |ui| {
+                                    make_btn(ui, "Delete", "Delete active profile")
+                                })
+                                .inner
+                                .clicked()
                                 && profiles.delete_profile(profiles.active_index)
                             {
                                 self.editing_name = None;
@@ -170,7 +178,11 @@ impl ProfilesPanel {
                         });
 
                         // 4. Reset
-                        let reset_tip = if live { "Reset mouse to defaults" } else { "Reset active profile to defaults" };
+                        let reset_tip = if live {
+                            "Reset mouse to defaults"
+                        } else {
+                            "Reset active profile to defaults"
+                        };
                         if make_btn(ui, "Reset", reset_tip).clicked() {
                             self.editing_name = None;
                             if live {
@@ -183,11 +195,20 @@ impl ProfilesPanel {
                     });
 
                     ui.horizontal(|ui| {
-                        let size = Vec2::new(((ui.available_width() - ui.spacing().item_spacing.x) / 2.).floor(), 23.);
-                        if ui.add_sized(size, egui::Button::new("Import profile")).clicked() {
+                        let size = Vec2::new(
+                            ((ui.available_width() - ui.spacing().item_spacing.x) / 2.).floor(),
+                            23.,
+                        );
+                        if ui
+                            .add_sized(size, egui::Button::new("Import profile"))
+                            .clicked()
+                        {
                             change = ProfileChange::Import;
                         }
-                        if ui.add_sized(size, egui::Button::new("Export profile")).clicked() {
+                        if ui
+                            .add_sized(size, egui::Button::new("Export profile"))
+                            .clicked()
+                        {
                             change = ProfileChange::Export;
                         }
                     });

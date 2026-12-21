@@ -473,7 +473,9 @@ impl MacroDialog {
                                             binding.is_some(),
                                             egui::Button::new("Copy from profile"),
                                         )
-                                        .on_disabled_hover_text("No saved sequence on this button.");
+                                        .on_disabled_hover_text(
+                                            "No saved sequence on this button.",
+                                        );
                                     if let Some(binding) = binding {
                                         let tip = format!(
                                             "Add “{}” to the library for editing",

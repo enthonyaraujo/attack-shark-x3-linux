@@ -818,8 +818,13 @@ impl AttackSharkApp {
             match profile_change {
                 ProfileChange::SaveLocal | ProfileChange::Renamed => self.save_pending = true,
                 ProfileChange::Import | ProfileChange::Export => {
-                    if self.dpi_panel.has_draft(&self.config.profiles.active_profile().sensor) {
-                        self.set_status("Save or apply your DPI edits before transferring a profile.");
+                    if self
+                        .dpi_panel
+                        .has_draft(&self.config.profiles.active_profile().sensor)
+                    {
+                        self.set_status(
+                            "Save or apply your DPI edits before transferring a profile.",
+                        );
                     } else {
                         let action = if profile_change == ProfileChange::Import {
                             Transfer::ImportProfile
