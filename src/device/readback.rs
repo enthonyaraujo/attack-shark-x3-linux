@@ -166,7 +166,9 @@ pub(super) fn probe(dev: &dyn HidHandle, backend: &dyn HidBackend) -> Result<Mou
 fn decode_sensor(d: &[u8; LEN_REPORT_SENSOR + 2]) -> Result<SensorConfig> {
     ensure!(verify_checksum(d, CHECK_OFFSET_SENSOR), "Bad DPI checksum");
     ensure!(
-        d[49] == 1 && d[5] == 0x3f && (1..=6).contains(&d[24]),
+        // Six X3 stages. build_sensor_report also checks that the active
+        // stage is enabled, and the byte comparison protects unused slots.
+        d[49] == 1 && d[5] & !0x3f == 0 && (1..=6).contains(&d[24]),
         "Unsupported X3 DPI layout"
     );
     let sensor = SensorConfig {
@@ -244,6 +246,22 @@ pub(super) const CAPTURED_POWER: [u8; 17] =
 mod tests {
     use super::*;
     use crate::protocol::checksum::apply_checksum;
+
+    #[test]
+    fn stage_masks_require_an_enabled_active_stage_and_no_foreign_slots() {
+        let mut dpi = CAPTURED_DPI;
+        dpi[25..28].copy_from_slice(&[12, 34, 56]);
+        for mask in 0..=255 {
+            dpi[5] = mask;
+            apply_checksum(&mut dpi, CHECK_OFFSET_SENSOR);
+            let decoded = decode_sensor(&dpi);
+            assert_eq!(decoded.is_ok(), mask <= 63 && mask & 1 == 1);
+            if let Ok(sensor) = decoded {
+                assert_eq!(sensor.colors[0], [12, 34, 56]);
+                assert_eq!(sensor.enabled_mask, Some(mask));
+            }
+        }
+    }
 
     #[test]
     fn decodes_fa60_capture_and_rejects_damaged_and_foreign_blocks() {

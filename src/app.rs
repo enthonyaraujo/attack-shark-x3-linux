@@ -201,6 +201,8 @@ impl AttackSharkApp {
                     if let Some(live) = &mut self.config.profiles.mouse {
                         if live.sensor.dpi_stages != settings.sensor.dpi_stages
                             || live.sensor.active_stage != settings.sensor.active_stage
+                            || live.sensor.enabled_mask != settings.sensor.enabled_mask
+                            || live.sensor.colors != settings.sensor.colors
                         {
                             self.dpi_panel.text_buffers.clear();
                         }
